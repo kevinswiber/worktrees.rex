@@ -1,0 +1,8 @@
+#!/bin/sh
+# The launcher restores the user's tty even if the viewer exits with an error.
+set -eu
+saved=$(stty -g)
+trap 'stty "$saved" 2>/dev/null || :; printf "\033[?1000l\033[?1006l\033[?2004l\033[?7h\033[?25h\033[0m\033[?1049l"' EXIT
+trap 'exit 130' INT HUP TERM
+stty -icanon -echo -isig min 0 time 0
+"$@"

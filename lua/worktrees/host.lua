@@ -1,0 +1,531 @@
+local Git = require("worktrees.git")
+local Model = require("worktrees.model")
+local Text = require("worktrees.text")
+local Layout = require("worktrees.layout")
+local Picker = require("worktrees.picker")
+local M = {}
+
+local function call(name, args)
+  local result, why = rex.call(name, args or {})
+  if not result then
+    error(why or ("Unavailable: " .. name), 0)
+  end
+  return result
+end
+
+function M.server(opts)
+  if opts.server then
+    error("Open Worktrees from a local Rex session.", 0)
+  end
+  local st = call("server.status")
+  if opts.instance and opts.instance ~= st.instance_id then
+    error("Rex restarted. Reopen Worktrees.", 0)
+  end
+  opts.instance = assert(st.instance_id, "Cannot identify this Rex server")
+  for _, l in ipairs(st.listeners or {}) do
+    if l.primary and l.transport == "unix" and l.endpoint:match("^unix://") then
+      return st, l.endpoint
+    end
+  end
+  error("Worktrees needs a local Rex socket.", 0)
+end
+
+local function terminal(sid, bid, method)
+  return rex.call("com.superlogical.terminal." .. method, { session_id = sid, block_id = bid })
+end
+
+local function activity(p)
+  local status = terminal(p.session_id, p.block_id, "program_status")
+  local records
+  if status then
+    records = status.records or {}
+  end
+  p.state, p.detail, p.program, p.progress = Model.report(records)
+end
+
+local function local_block(st, b)
+  return b.creator_name == "com.superlogical.terminal"
+    and not b.host
+    and (not b.host_id or (st.host_id and b.host_id == st.host_id))
+end
+
+local function process(sid, b)
+  local res = terminal(sid, b.block_id, "process")
+  if not res then
+    return
+  end
+  local proc = res.foreground or res.child
+  if not proc or not proc.cwd or proc.cwd:sub(1, 1) ~= "/" then
+    return
+  end
+  return proc.cwd, Text.basename(proc.script or proc.name or b.label or "Shell")
+end
+
+local function panes(opts, st, warnings)
+  local result = {}
+  -- rex do needs a stream attachment to inspect other sessions. Request only
+  -- session events, never the terminal contents. This claims no panes.
+  local list = call("session.attach_all", { event_scope = "session" })
+  local incomplete, unknown, known = false, 0, {}
+  for session_index, s in ipairs(list.sessions or {}) do
+    known[s.session_id] = true
+    local v = rex.call("session.view", { session_id = s.session_id })
+    if not v then
+      incomplete = true
+    end
+    for tab_index, w in ipairs(v and v.windows or {}) do
+      local pane_index = 0
+      for _, l in ipairs(w.layers or {}) do
+        for _, b in ipairs(l.blocks or {}) do
+          pane_index = pane_index + 1
+          if b.block_id ~= opts.viewer and local_block(st, b) and not b.availability then
+            local dir, program = process(s.session_id, b)
+            if dir then
+              local title = w.label or "Terminal"
+              if title:match("^Window %x+$") or title:match("^%s*$") then
+                title = program
+              end
+              local p = {
+                session_id = s.session_id,
+                window_id = w.window_id,
+                block_id = b.block_id,
+                session = s.label,
+                window = title,
+                session_index = session_index,
+                tab_index = tab_index,
+                pane_index = pane_index,
+                name = program,
+                dir = dir,
+                current = b.block_id == opts.origin,
+                active = w.window_id == v.active_window_id,
+                focused = w.focused_block_id == b.block_id,
+              }
+              if not opts.picker then
+                activity(p)
+              end
+              result[#result + 1] = p
+            else
+              unknown = unknown + 1
+              local previous = opts.picker and opts.selected and opts.selected.previous
+              if previous and previous.session == s.session_id and previous.window == w.window_id then
+                -- The previous tab is still starting. Don't duplicate it.
+                incomplete = true
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if incomplete then
+    warnings[#warnings + 1] = "Some sessions could not be read"
+  end
+  return result, incomplete, unknown, known
+end
+
+-- Keep the snapshot acyclic. The background reader can send it across a
+-- private rex do pipe and the foreground script owns the mutable tree.
+function M.snapshot(opts)
+  local warnings, groups, trees, checked, roots = {}, {}, {}, {}, {}
+  local st = M.server(opts)
+  local items, incomplete, unknown, known = panes(opts, st, warnings)
+  if opts.picker and unknown > 0 then
+    -- A login shell can briefly have no foreground cwd. One retry for the
+    -- whole inventory, never a delay per pane or a guess from a tab label.
+    rex.sleep(0.16)
+    warnings = {}
+    items, incomplete, unknown, known = panes(opts, st, warnings)
+    if unknown > 0 then
+      local found = false
+      for _, p in ipairs(items) do
+        if p.current then
+          found = true
+        end
+      end
+      if not found then
+        error("Rex cannot see this terminal's directory yet. Reopen Worktrees.", 0)
+      end
+    end
+  end
+  local data = { items = items, warnings = warnings, incomplete = incomplete, unknown = unknown, known = known }
+  local dirs = {}
+  local same = opts.dirs ~= nil
+  for _, p in ipairs(items) do
+    dirs[p.dir] = p.current and "source" or dirs[p.dir] or "seen"
+  end
+  if same then
+    for dir, tag in pairs(opts.dirs) do
+      if dirs[dir] ~= tag then
+        same = false
+        break
+      end
+    end
+    for dir in pairs(dirs) do
+      if not opts.dirs[dir] then
+        same = false
+        break
+      end
+    end
+  end
+  if same then
+    return data
+  end
+  data.catalog = { repos = groups, roots = roots, dirs = dirs }
+  local function root(dir)
+    if roots[dir] == nil then
+      roots[dir] = Git.root(dir) or false
+    end
+    return roots[dir]
+  end
+  local function discover(top)
+    if not top or checked[top] then
+      return
+    end
+    checked[top] = true
+    local repo, err = Git.list(top)
+    if not repo then
+      warnings[#warnings + 1] = err
+      return
+    end
+    for _, t in ipairs(repo.children) do
+      checked[t.path] = true
+      trees[t.path] = t
+    end
+    groups[#groups + 1] = repo
+  end
+  for _, dir in ipairs(opts.repos or {}) do
+    local top = root(dir)
+    if not top then
+      warnings[#warnings + 1] = "Cannot open " .. Text.short(dir)
+    end
+    discover(top)
+  end
+  for _, p in ipairs(items) do
+    if opts.discover ~= false or p.current then
+      p.root = root(p.dir)
+      discover(p.root)
+    end
+  end
+  for _, p in ipairs(items) do
+    if p.root == nil then
+      -- Discovery is off. Don't run Git on unrelated pane directories. A
+      -- subdirectory may be a nested repository, so it still needs rev-parse.
+      for path in pairs(trees) do
+        if p.dir == path or p.dir:sub(1, #path + 1) == path .. "/" then
+          p.root = root(p.dir)
+          break
+        end
+      end
+    end
+  end
+  table.sort(groups, function(a, b)
+    if a.name == b.name then
+      return a.path < b.path
+    end
+    return a.name:lower() < b.name:lower()
+  end)
+  return data
+end
+
+local function copy(node)
+  local result = {}
+  for k, v in pairs(node) do
+    result[k] = v
+  end
+  result.children = {}
+  return result
+end
+
+function M.model(data, previous)
+  local catalog = assert(data.catalog or (previous and previous.catalog), "Missing checkout inventory")
+  local groups, trees = {}, {}
+  for _, r in ipairs(catalog.repos) do
+    local repo = copy(r)
+    for _, raw in ipairs(r.children) do
+      local t = copy(raw)
+      local was = previous and previous.index[t.id]
+      if not data.catalog and was then
+        t.info = was.info
+      end
+      trees[t.path] = t
+      repo.children[#repo.children + 1] = t
+    end
+    groups[#groups + 1] = repo
+  end
+  for _, p in ipairs(data.items) do
+    local tree = trees[catalog.roots[p.dir]]
+    if tree then
+      Model.add(tree, p)
+    end
+  end
+  local nav = Model.new(groups)
+  nav.catalog, nav.known, nav.unknown = catalog, data.known, data.unknown
+  nav.warnings, nav.incomplete = data.warnings, data.incomplete
+  return nav
+end
+
+function M.scan(opts)
+  return M.model(M.snapshot(opts))
+end
+
+local function source(opts)
+  local st = M.server(opts)
+  local v = call("session.view", { session_id = opts.session_id })
+  local expected = opts.viewer or opts.origin
+  for _, w in ipairs(v.windows or {}) do
+    if w.window_id == v.active_window_id then
+      for _, l in ipairs(w.layers or {}) do
+        for _, b in ipairs(l.blocks or {}) do
+          if b.block_id == expected and local_block(st, b) and not b.availability then
+            if opts.viewer and b.owner and b.owner ~= opts.client then
+              error("The viewer lost focus. Return to it and try again.", 0)
+            end
+            if w.focused_block_id ~= expected or (opts.window_id and opts.window_id ~= w.window_id) then
+              error("Focus changed. Try again in the active pane.", 0)
+            end
+            return { session_id = opts.session_id, window_id = w.window_id, block_id = expected }
+          end
+        end
+      end
+    end
+  end
+  error("The original terminal changed. Reopen Worktrees.", 0)
+end
+M.check_source = source
+
+function M.check_base(opts, base)
+  source(opts)
+  if base.current then
+    local dir = process(opts.session_id, { block_id = opts.origin })
+    if not dir or Git.root(dir) ~= base.path then
+      error("The starting checkout changed. Reopen Worktrees.", 0)
+    end
+  end
+end
+
+local function check_app(opts)
+  if opts.palette then
+    return
+  end
+  if not opts.client then
+    error("Use t for a tab here or Quick Switch for a session.", 0)
+  end
+  local info = call("client.inspect", { client_id = opts.client })
+  local c = info.client
+  if c and c.client_id == opts.client and c.info and c.info.kind == "app" and c.connection_state ~= "lost" then
+    for _, action in ipairs(info.actions or {}) do
+      if action.kind == "client" and action.name == "session.select" then
+        return
+      end
+    end
+  end
+  error("App unavailable. Use t here or Quick Switch in the palette.", 0)
+end
+
+local function select_session(opts, dest)
+  local target = { session_id = dest.session_id, window_id = dest.window_id }
+  if not opts.palette and dest.session_id ~= opts.session_id then
+    local ok, err = rex.call("client.perform", {
+      client_id = opts.client,
+      session_id = opts.session_id,
+      block_id = opts.viewer,
+      action = "session.select",
+      args = target,
+      timeout_ms = 1800,
+    })
+    if not ok or ok.performed_by ~= opts.client then
+      return nil, ("Use t here or Quick Switch for %s. %s"):format(dest.session, tostring(err or "App did not switch."))
+    end
+  end
+  if dest.block_id then
+    local focused, why = rex.call("session.focus_block", { session_id = dest.session_id, block_id = dest.block_id })
+    if not focused then
+      return nil, why or "Could not focus that pane"
+    end
+  end
+  return dest
+end
+
+local function create(opts, tree, snapshot)
+  local label = Text.fit(Text.clean(tree.parent.name .. " · " .. tree.name), 112)
+  local initial = Layout.windows(opts, tree.path)
+  local key = Git.creation_key(tree, opts.picker and opts.selected.previous)
+  if opts.picker then
+    label = Text.fit(Text.clean(tree.parent.name), 112)
+    initial = { { window_label = Text.fit(tree.name, 112), layout = initial[1].layout } }
+    key = "pick." .. key
+  end
+  local created, err = rex.call("session.create", { label = label, initial_windows = initial, idempotency_key = key })
+  if not created or not created.session_id then
+    return nil, "Check Rex before retrying. " .. tostring(err or "Unknown creation result.")
+  end
+  local windows = created.initial_windows or {}
+  local primary = windows[1] or {}
+  if snapshot.known[created.session_id] then
+    return nil, "A session was just opened here. Check its directory and refresh."
+  end
+  local found = false
+  for _, s in ipairs(call("session.list").sessions or {}) do
+    if s.session_id == created.session_id then
+      found = true
+    end
+  end
+  if not found then
+    return nil, "That session recently closed. Try again in a moment."
+  end
+  return { session_id = created.session_id, session = label, window_id = primary.window_id, created = true }
+end
+
+-- "Here" keeps the current session, including when app Remote Control is off.
+-- Reuse a matching tab in this session before making one. Never move panes.
+local function tab(opts, tree, session, preferred)
+  if preferred and preferred.session_id == session then
+    return select_session(opts, preferred)
+  end
+  for _, w in ipairs(tree.children) do
+    if w.session_id == session and w.target then
+      return select_session(opts, w.target)
+    end
+  end
+  local first = Layout.windows(opts, tree.path)[1]
+  local new, why = rex.call("session.new_window", {
+    session_id = session,
+    focus = true,
+    idempotency_key = Git.creation_key(tree, opts.picker and opts.selected.previous) .. "." .. session,
+    window_label = Text.fit(Text.clean(opts.picker and tree.name or (tree.parent.name .. " · " .. tree.name)), 112),
+    layout = first.layout,
+  })
+  if not new or not new.window_id then
+    return nil, why or "Inspect the current session before retrying."
+  end
+  -- An idempotency replay returns the first result, even for a closed tab.
+  -- Do not hide the browser if Rex could not actually switch the tab.
+  local after = call("session.view", { session_id = session })
+  if after.active_window_id ~= new.window_id then
+    return nil, "This tab was recently opened. Check your tabs and refresh."
+  end
+  return { session_id = session, window_id = new.window_id, created = true }
+end
+
+-- Re-discover after a prompt. Refuse an old selection if the pane was moved,
+-- changed directories, or disappeared. Never recreate a tab that went away.
+function M.open(opts, selected, in_session)
+  local tree = assert(Model.tree(selected))
+  source(opts)
+  local ok, reason = Git.verify(tree)
+  if not ok then
+    return nil, reason
+  end
+  local snapshot = M.scan(opts)
+  local current = snapshot.index[tree.id]
+  if
+    not current
+    or current.parent.id ~= tree.parent.id
+    or current.name ~= tree.name
+    or current.unavailable
+    or (selected.created_head and current.head ~= selected.created_head)
+  then
+    return nil, "Checkout changed. Refresh."
+  end
+  local dest, owner = current.target, nil
+  if opts.picker then
+    dest, reason = Picker.resolve(current, selected.target)
+    if reason then
+      return nil, reason
+    end
+    owner = Picker.owner(current.parent, opts.session_id)
+    if not dest and owner ~= selected.owner then
+      return nil, "Project session changed. Reopen Worktrees."
+    end
+  elseif selected.target then
+    dest = snapshot.index[selected.target.id]
+    if
+      not dest
+      or Model.tree(dest) ~= current
+      or dest.session_id ~= selected.target.session_id
+      or dest.window_id ~= selected.target.window_id
+    then
+      return nil, "The selected pane moved. Refresh to see its new location."
+    end
+  end
+  -- Enter resumes an existing destination wherever it lives. For an unused
+  -- checkout it opens a tab here. Explicit t / s request a tab / session.
+  if in_session or (in_session == nil and not dest) then
+    source(opts)
+    if snapshot.incomplete then
+      return nil, "Incomplete session list. Refresh before opening."
+    end
+    return tab(opts, current, opts.session_id, dest)
+  end
+  if not dest or opts.session_id ~= dest.session_id then
+    check_app(opts)
+  end
+  source(opts)
+  if not dest then
+    if snapshot.incomplete then
+      return nil, "Incomplete session list. Refresh before opening."
+    end
+    if opts.picker and owner then
+      return tab(opts, current, owner)
+    end
+    if opts.pending and opts.pending[tree.id] then
+      return nil, "Already opened. Check the Rex sidebar."
+    end
+    local err
+    dest, err = create(opts, current, snapshot)
+    if not dest then
+      return nil, err
+    end
+    opts.pending = opts.pending or {}
+    opts.pending[tree.id] = true
+  end
+  local shown, why = select_session(opts, dest)
+  if not shown then
+    return nil, why, dest.created
+  end
+  return {
+    session_id = dest.session_id,
+    window_id = dest.window_id,
+    block_id = dest.block_id,
+    created = dest.created or false,
+  }
+end
+
+-- A direct visit is a focus-only operation. Never start a tab or session.
+-- Confirm the live block in its original window before touching shared focus.
+function M.visit(opts, dest, waiting)
+  local st = M.server(opts)
+  if not waiting then
+    call("session.attach_all", { event_scope = "session" })
+  end
+  local v = rex.call("session.view", { session_id = dest.session_id })
+  for _, w in ipairs(v and v.windows or {}) do
+    if w.window_id == dest.window_id then
+      for _, l in ipairs(w.layers or {}) do
+        for _, b in ipairs(l.blocks or {}) do
+          if b.block_id == dest.block_id and local_block(st, b) and not b.availability then
+            if waiting then
+              local dir = process(dest.session_id, b)
+              if not dir or dest.dir ~= dir then
+                return nil, "The waiting pane changed directories. Try again."
+              end
+              activity(dest)
+              if dest.state ~= "blocked" and dest.state ~= "error" then
+                return nil, "The pane is no longer waiting."
+              end
+            end
+            source(opts)
+            local focused, err = select_session(opts, dest)
+            if not focused then
+              return nil, err
+            end
+            return { session_id = dest.session_id, window_id = dest.window_id, block_id = dest.block_id }
+          end
+        end
+      end
+    end
+  end
+  return nil, "The pane moved or closed. No focus change requested."
+end
+
+return M

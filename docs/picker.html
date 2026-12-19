@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f6f2">
+<title>Worktrees for Rex · A recorded walkthrough</title>
+<style>
+:root{--ink:#172627;--paper:#f6f6f2;--muted:#526466;--teal:#006857;--mint:#87e8ca;--dark:#111b22;--mono:ui-monospace,"SFMono-Regular",Menlo,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation;border:0;background:none;min-height:44px;padding:0;-webkit-tap-highlight-color:transparent}
+button:focus-visible,a:focus-visible{outline:3px solid #d07321;outline-offset:4px}
+button:disabled{opacity:.36;cursor:default}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;flex:none}
+main{width:min(91%,1250px);margin:auto;min-height:98svh;display:flex;flex-direction:column;justify-content:center;gap:clamp(22px,4vh,48px);padding:22px 0}
+header,.brand,.play,.eyebrow,.buttons,.next,.back,.label,.row,.search,.trail,.note,.session,.tabs,.pTitle,.logo{display:flex;align-items:center}
+header,.note{justify-content:space-between;gap:12px}
+.brand{gap:12px;font-weight:660;letter-spacing:-.6px;font-size:22px}
+.brand span{font-weight:420;color:var(--muted)}
+.logo{justify-content:center;width:39px;height:39px;background:#0b4b42;border-radius:12px;color:var(--mint)}
+.logo svg{width:25px;height:25px}
+.play,.back{border:1px solid #c9d2cd;background:#ffffff61;border-radius:100px;justify-content:center;font-weight:560;font-size:15px;gap:8px}
+.play{padding:0 19px}
+.play svg{width:16px}
+@media(hover:hover){.play:hover,.back:enabled:hover,.step:hover{color:var(--teal);background:#e6ece6}.next:hover{background:#004d40}.row.selected:hover{background:#16584e}}
+.story{display:grid;grid-template-columns:minmax(255px,28.8%) minmax(0,1fr);gap:clamp(32px,5vw,84px);align-items:center}
+.copy{padding:10px 0}
+.eyebrow,.cap,.label,.mono{font:600 12px/1.4 var(--mono);letter-spacing:1.4px;text-transform:uppercase}
+.eyebrow{gap:12px;color:var(--teal)}
+.eyebrow:before{content:"";width:32px;height:2px;background:currentColor}
+h1{font-size:clamp(39px,4vw,58px);line-height:1.045;letter-spacing:-.052em;margin:18px 0;font-weight:655;text-wrap:balance}
+p{margin:0;color:var(--muted);font-size:clamp(17px,1.55vw,21px);letter-spacing:-.015em;line-height:1.47;text-wrap:pretty}
+.buttons{gap:12px;margin-top:34px}
+.back{width:49px;height:49px;flex:none}
+.next{height:49px;border-radius:28px;gap:15px;justify-content:center;background:var(--teal);padding:0 22px;font-weight:600;color:white;letter-spacing:-.1px}
+.next svg{width:18px}
+.stage{border:1px solid #121a20;border-radius:19px;background:var(--dark);overflow:hidden;color:#eef3f7;box-shadow:0 30px 46px -33px #132e3c70,0 9px 17px -12px #132e3c50;touch-action:pan-y pinch-zoom}
+.session{height:54px;padding:0 20px;gap:12px;background:#1b2730;font-size:15px;font-weight:600}
+.lights{display:flex;gap:6px;margin-right:10px}
+.lights i{width:10px;height:10px;border-radius:100%;background:#61717c}.lights i:first-child{background:#8e9da2}
+.session .label{margin-left:auto;color:#b1c1c8;letter-spacing:1px;font-size:11px;font-weight:500}
+.tabs{height:43px;gap:3px;padding:0 14px;background:#1b2730;box-shadow:inset 0 -1px #31414c}
+.tab{display:flex;align-items:center;gap:8px;color:#adbdc6;padding:0 14px;height:100%;border-bottom:2px solid transparent;font:500 13px var(--mono);white-space:nowrap}
+.tab svg{width:15px}
+.tab.active{background:#111b22;border-color:var(--mint);color:var(--mint);border-radius:8px 8px 0 0}
+#display{min-height:472px;display:grid;padding:19px 5%;align-items:center}
+.menu,.split,.terminal{animation:arrive .22s ease-out}
+@keyframes arrive{from{transform:translateY(4px);opacity:.4}}
+.menu{margin:0 auto;width:100%;max-width:630px;background:#202e38;border:1px solid #384855;border-radius:14px;box-shadow:0 14px 30px #0002;padding:8px}
+.pTitle{font-weight:650;font-size:17px;letter-spacing:-.25px;padding:5px 12px 10px}
+.search{gap:11px;margin:0 3px 7px;padding:10px 10px;color:#b9c8ce;border-top:1px solid #374652;border-bottom:1px solid #374652;font-size:14px}
+.search svg{width:17px}
+.typed{color:white;font:500 16px var(--mono)}
+.typed:after{content:"";height:20px;border-left:2px solid var(--mint);margin-left:-9px}
+.row{width:100%;text-align:left;min-height:52px;border:1px solid transparent;border-radius:8px;padding:7px 12px;gap:12px;color:#e2ecf1;font-size:15px;line-height:1.18;letter-spacing:-.15px}
+.row svg{color:#9db2bb;width:18px}
+.row small{display:block;font:400 12px/1.45 var(--mono);color:#adbec7;margin-top:2px;letter-spacing:0;overflow-wrap:anywhere}
+.detail{color:#bfcfd5;margin-left:auto;font:500 13px/1.25 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;white-space:nowrap;letter-spacing:0}
+.row.selected{background:#10483f;border-color:#418b7b;color:#f2fffa;font-weight:600}
+.row.selected svg,.row.selected .detail{color:var(--mint)}
+.row.selected small{color:#b1d7cf}
+.row.alternative{margin-top:6px;background:#2a3c48;border-color:#536875}
+.row.alternative:hover,.row.alternative:active{background:#345361}
+.row.alternative svg{color:#bbdce6}
+.row.cancel{color:#c0d0d3}
+.row.cancel:hover{text-decoration:underline}
+.split{display:grid;grid-template-columns:36% minmax(0,1fr);gap:11px;min-width:0}
+.pane,.terminal{background:#14232c;border:1px solid #35454f;border-radius:10px;min-width:0;overflow:hidden}
+.pane.focus,.terminal{border-color:#4e9d8b}
+.cap{font-size:11px;font-weight:500;letter-spacing:1.2px;padding:12px 14px;color:#b7c7cf;background:#1d2d36;display:flex;justify-content:space-between;align-items:center}
+.focus .cap,.terminal .cap{color:var(--mint);background:#193730}
+.cap b{font:500 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:0;text-transform:none}
+.code{padding:18px 14px;font:400 clamp(12px,1.12vw,15px)/1.75 var(--mono);color:#e1e9ec;overflow-wrap:anywhere}
+.line{min-height:1.75em;white-space:pre-wrap}
+.line.hl{color:#fbfffb;background:#24554e;margin-inline:-14px;padding:0 14px}
+.line.mute,.waiting .line:last-child{color:#a5b6c2}
+.line.title{font-weight:600}
+.waiting .line:first-child{color:#ffcd84}
+.status{padding:7px 13px;color:#c5e6e1;background:#293b46;font:12px/1.5 var(--mono);white-space:pre}
+.terminal .line{color:var(--mint);margin-bottom:1em}
+.terminal .line:nth-child(odd){color:#f4f8fa;margin-bottom:0}
+.terminal .code{font-size:clamp(14px,1.38vw,18px);padding:24px}
+.trail{margin:8px 0 0;position:relative;justify-content:space-between;align-items:flex-start}
+.step{position:relative;display:grid;place-items:center;gap:10px;padding:6px 0;flex:1;font-size:14px;font-weight:500;color:var(--muted);border-radius:8px}
+.step:before{content:"";position:absolute;height:2px;top:17px;right:50%;width:100%;background:#cdd6cf;pointer-events:none}
+.step:first-child:before{display:none}
+.step i{position:relative;z-index:1;width:24px;height:24px;border-radius:50%;background:var(--paper);border:2px solid #afbeb7;display:grid;place-items:center}
+.step.done:before,.step.now:before{background:var(--teal)}
+.step.done i,.step.now i{background:var(--teal);border-color:var(--teal);color:white}
+.step i svg{width:14px;height:14px;stroke-width:2.6}
+.step.now i{box-shadow:0 0 0 5px #c4e5dc}
+.step.now i:after{content:"";width:8px;height:8px;background:white;border-radius:8px}
+.step.now{color:var(--teal);font-weight:680}
+.note{border-top:1px solid #ced9d2;padding:14px 0 0;font-size:13px;color:var(--muted)}
+@media(max-width:1030px){.story{gap:26px}.next{padding:0 14px;gap:8px}.row{font-size:14px}#display{padding:16px 3%}.code{font-size:12px}.tab{padding:0 9px}}
+@media(max-width:930px){
+main{max-width:760px;min-height:97svh;gap:26px}
+.story{display:flex;flex-direction:column;align-items:stretch;gap:18px}
+.copy{display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:22px;padding:0}
+.eyebrow,h1,p{grid-column:1}
+h1{font-size:39px;line-height:1.08;margin:10px 0}
+.buttons{margin:0;grid-column:2;grid-row:1/4}
+.code{font-size:14px}
+#display{min-height:453px}
+.caption{min-height:152px;display:flex;flex-direction:column;justify-content:center}
+.next{padding:0 18px;gap:10px}
+}
+@media(min-width:691px) and (max-width:800px){main{gap:18px;padding:14px 0}h1{font-size:34px}.caption{min-height:184px}}
+@media(max-width:690px){
+main{padding:16px 0;width:93%;gap:18px}
+.brand{font-size:18px;gap:9px}.logo{width:32px;height:32px;border-radius:9px}.logo svg{width:22px}
+.play{font-size:14px;padding:0 12px}
+.story{gap:16px}.copy{display:contents}
+.caption{display:block;min-height:0}
+.eyebrow{font-size:11px}
+h1{font-size:32px;margin:8px 0}
+p{font-size:16px;line-height:1.36}
+.buttons{order:3;justify-content:space-between}
+.next{flex:1}.stage{border-radius:14px}
+.session{height:39px;font-size:13px;padding:0 12px;gap:8px}
+.lights{gap:4px;margin-right:2px}.lights i{width:7px;height:7px}
+.session .label{font-size:9px}.tabs{height:35px;gap:0;padding:0 4px}.tab{font-size:11px;padding:0 7px;gap:4px}.tab svg{display:none}
+#display{min-height:382px;padding:10px 7px}
+.menu{padding:5px;border-radius:10px}
+.pTitle{font-size:15px;padding:5px 7px 8px}
+.search{font-size:12px;line-height:1.3;gap:8px;padding:6px}
+.row{gap:6px;padding:6px;min-height:44px;font-size:13px}
+.row svg{display:none}.row small{font-size:10px;line-height:1.3;overflow-wrap:anywhere}.detail{font-size:11px}
+.split{grid-template-columns:1fr;gap:8px}
+.cap{font-size:10px;padding:6px 10px}.code{padding:9px 10px;font-size:12px;line-height:1.45}
+.line{min-height:1.45em}.line.hl{margin-inline:-10px;padding:0 10px}
+.waiting .line:empty,.line.mute{display:none}.status{font-size:11px;padding:5px 10px}
+.terminal .code{font-size:13px;padding:15px}
+.trail{margin:0}.step{font-size:11px;gap:7px}.note{font-size:12px;display:block}.note span{display:block}
+}
+@media(max-width:365px){.step{font-size:10px}.step i{width:20px;height:20px}.step:before{top:15px}.row{font-size:12px;padding:5px}.detail{font-size:10px}.tab{font-size:10px;padding:0 4px}}
+@media(min-width:931px) and (max-height:880px){main{gap:clamp(14px,2.4vh,21px);padding:16px 0}.trail{margin-top:0}#display{min-height:453px;padding-block:12px}}
+@media(min-width:931px) and (max-height:780px){main{gap:14px;padding:14px 0}#display{min-height:415px;padding-block:12px}.session{height:44px}.tabs{height:39px}.row{min-height:49px;padding-block:5px}.trail{margin-top:0}.note{padding-top:9px}}
+@media(min-width:931px) and (max-height:735px){main{gap:10px;padding:10px 0}.step{gap:5px}.session{height:40px}.tabs{height:35px}.note{padding-top:6px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+<body>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8m0 0c0-5 12-1 12-7"/></symbol>
+  <symbol id="shell" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m6 0h5"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
+  <symbol id="left" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+  <symbol id="start" viewBox="0 0 24 24"><path d="M5 3v18l15-9Z" fill="currentColor"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M7 4v16M17 4v16" stroke-width="4"/></symbol>
+</svg>
+<main>
+  <header>
+    <div class="brand"><div class="logo"><svg aria-hidden="true"><use href="#branch"/></svg></div><div>Worktrees <span>for Rex</span></div></div>
+    <button id="play" class="play" aria-label="Play walkthrough"><svg aria-hidden="true"><use href="#start"/></svg><span>Play</span></button>
+  </header>
+  <section class="story" aria-label="Worktree walkthrough">
+    <div class="copy">
+      <div class="caption" aria-live="polite" aria-atomic="true">
+        <div class="eyebrow"></div>
+        <h1></h1>
+        <p></p>
+      </div>
+      <div class="buttons">
+        <button class="back" aria-label="Previous frame"><svg aria-hidden="true"><use href="#left"/></svg></button>
+        <button class="next"><span></span><svg aria-hidden="true"><use href="#right"/></svg></button>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="session"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>clutch.rex<span class="label"></span></div>
+      <div class="tabs" aria-label="Tabs in clutch.rex"></div>
+      <div id="display"></div>
+    </div>
+  </section>
+  <nav class="trail" aria-label="Choose a frame"></nav>
+  <footer class="note">
+    <span>Reconstructed menus and recorded terminal text from an isolated Rex session.</span>
+    <span>Playback only. No files change here.</span>
+  </footer>
+</main>
+<noscript>This walkthrough needs JavaScript. The recording is included in the page.</noscript>
+<script>
+const recording={"choose":{"title":"Worktrees","placeholder":"Find a worktree or type a new branch in clutch.rex","items":[{"title":"clutch.rex / main","subtitle":"~/src/clutch.rex","detail":"Current"},{"title":"clutch.rex / feat/preview","subtitle":"~/src/clutch.rex.preview","detail":"Resume"},{"title":"clutch.rex / fix/digest","subtitle":"~/src/clutch.rex.digest","detail":"New tab"},{"title":"session-names.rex / main","subtitle":"~/src/session-names.rex","detail":"Open project"},{"title":"session-names.rex / feat/names","subtitle":"~/src/name test #1","detail":"Open project"}]},"editor":["  1 # Plugin preview","  2","  3 Compare the selected revision.","  4","  5 - [x] Read the Git object","  6 - [ ] Check its digest","  7 - [ ] Review the update","~","~","~","~","~","~","~","~","~","~","~","~","~","~","~","review.md [RO]                                                6,1            All"],"review":["●  Waiting for input","","Review the digest?","","Local demo reviewer"],"tabs":["main","feat/preview"],"type":{"title":"Worktrees","placeholder":"Find a worktree or type a new branch in clutch.rex","items":[{"title":"clutch.rex / main","subtitle":"~/src/clutch.rex","detail":"Resume"},{"title":"clutch.rex / feat/preview","subtitle":"~/src/clutch.rex.preview","detail":"Current"},{"title":"clutch.rex / fix/digest","subtitle":"~/src/clutch.rex.digest","detail":"New tab"},{"title":"session-names.rex / main","subtitle":"~/src/session-names.rex","detail":"Open project"},{"title":"session-names.rex / feat/names","subtitle":"~/src/name test #1","detail":"Open project"}]},"confirm":{"title":"Create fix/checksum in clutch.rex?","placeholder":null,"items":[{"title":"Cancel","subtitle":"","detail":""},{"title":"Create from feat/preview · e21b52ad","subtitle":"~/src/clutch.rex.fix-checksum","detail":"Create & open"}]},"branch":"fix/checksum","after":["main","feat/preview","fix/checksum"],"shell":["❯ git branch --show-current","fix/checksum","❯ basename \"$PWD\"","clutch.rex.fix-checksum","❯ git rev-parse --short=8 HEAD","e21b52ad","❯"],"parallel":["main","feat/preview","fix/checksum","Checks"],"return":{"title":"Worktrees","placeholder":"Find a worktree or type a new branch in clutch.rex","items":[{"title":"clutch.rex / main","subtitle":"~/src/clutch.rex","detail":"Resume"},{"title":"clutch.rex / feat/preview","subtitle":"~/src/clutch.rex.preview","detail":"2 tabs…"},{"title":"clutch.rex / fix/checksum","subtitle":"~/src/clutch.rex.fix-checksum","detail":"Current"},{"title":"clutch.rex / fix/digest","subtitle":"~/src/clutch.rex.digest","detail":"New tab"},{"title":"session-names.rex / main","subtitle":"~/src/session-names.rex","detail":"Open project"},{"title":"session-names.rex / feat/names","subtitle":"~/src/name test #1","detail":"Open project"}]},"tasks":{"title":"Choose a tab · feat/preview","placeholder":null,"items":[{"title":"feat/preview","subtitle":"Tab 2 · clutch.rex · nvim","detail":""},{"title":"Checks","subtitle":"Tab 4 · clutch.rex · bash","detail":""}]},"checks":["❯ git branch --show-current","feat/preview","❯ git diff --check && echo 'No whitespace errors'","No whitespace errors","❯ git status --short -- review.md","?? review.md","❯"]};
+const frames=[
+  ['Find','Pick a worktree','Open Worktrees… in the command palette. Five checkouts are available. Just two have tabs in this session.','Resume preview'],
+  ['Resume','Back on line 6','The reviewer is waiting for an answer. Rex focuses the editor, exactly where you left it.','Start a branch'],
+  ['Type','Type a new branch','In the same picker, type fix/checksum and choose the typed name. You’ll see where the new branch will start.','Review branch'],
+  ['Check','Check the base','The new checkout starts at the shown commit. Uncommitted edits stay in preview. You can try Cancel here.','Create & open'],
+  ['Create','One new tab','The shell reports the new branch, directory and commit. The preview tab and both of its panes are still open.','Find preview'],
+  ['Switch','One branch, two tabs','Checks is now open in feat/preview. The worktree still appears just once. Choose it to see both tabs.','Choose a tab'],
+  ['Choose','Which tab?','Tap feat/preview for the editor or Checks for the shell. Both use the same checkout. Go back to try the other one.','Show editor'],
+  ['Return','Same editor, same split','The test matched the original Neovim process, pane layout and visible text. The cursor is still on line 6.','Start over']
+];
+const checksFrame=['Return','Back in Checks','The shell is on feat/preview. It sees the same untracked review.md file that’s open in the editor.','Start over'];
+const $=selector=>document.querySelector(selector);
+const draw=(parent,tag,cls,text)=>{
+  const el=document.createElement(tag);
+  if(cls) el.className=cls;
+  if(text!==undefined) el.textContent=text;
+  parent.append(el);
+  return el;
+};
+function icon(parent,name){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const use=document.createElementNS(svg.namespaceURI,'use');
+  use.setAttribute('href','#'+name);
+  svg.setAttribute('aria-hidden','true');
+  svg.append(use);parent.append(svg);
+}
+const last=frames.length-1;
+let frame=0,timer,playing=false;
+const steps=frames.map(([label,headline],i)=>{
+  const button=draw($('.trail'),'button','step');
+  button.setAttribute('aria-label',(i+1)+'. '+headline);
+  draw(button,'i');draw(button,'span','',label);
+  button.onclick=()=>go(i,false,i===last&&location.hash==='#checks');
+  return button;
+});
+function menu(prompt,style){
+  const box=draw($('#display'),'div','menu');
+  draw(box,'div','pTitle',prompt.title);
+  if(prompt.placeholder){
+    const query=draw(box,'div','search'+(style==='type'?' typed':''));
+    icon(query,'search');
+    draw(query,'span','',style==='type'?recording.branch:prompt.placeholder);
+  }
+  if(style==='type'){
+    const row=draw(box,'button','row selected');
+    icon(row,'plus');
+    draw(row,'span','','Use “'+recording.branch+'”');
+    row.onclick=()=>go(frame+1);
+    return;
+  }
+  for(const r of prompt.items){
+    const cancel=r.title==='Cancel';
+    const other=style==='tasks'&&r.title==='Checks';
+    const target=r.title==='clutch.rex / feat/preview'||r.detail==='Create & open'||(style==='tasks'&&r.title==='feat/preview');
+    const action=target?' selected':other?' alternative':cancel?' cancel':'';
+    const row=draw(box,action?'button':'div','row'+action);
+    if(!cancel)icon(row,style==='tasks'?'shell':style==='confirm'?'plus':'branch');
+    const label=draw(row,'span','',r.title);
+    if(r.subtitle)draw(label,'small','',r.subtitle);
+    if(r.detail)draw(row,'span','detail',r.detail);
+    if(target)row.onclick=()=>go(frame+1);
+    if(other)row.onclick=()=>go(last,false,true);
+    if(cancel)row.onclick=()=>go(1,true);
+  }
+}
+function terminal(parent,cls,title,caption,lines){
+  const pane=draw(parent,'div',cls);
+  const bar=draw(pane,'div','cap',title);
+  if(caption)draw(bar,'b','',caption);
+  const code=draw(pane,'div','code');
+  for(const line of lines){
+    const style=/^\s+6 /.test(line)?' hl':line==='~'?' mute':line.includes('# Plugin preview')?' title':'';
+    draw(code,'div','line'+style,line);
+  }
+  return pane;
+}
+function editor(){
+  const split=draw($('#display'),'div','split');
+  terminal(split,'pane waiting','Review','',recording.review);
+  const text=recording.editor;
+  const ed=terminal(split,'pane focus','Neovim','Focused',text.slice(0,9));
+  draw(ed,'div','status',text[text.length-1].replace(/\s{2,}/g,'    '));
+}
+function show(index,cancelled=false,checks=false){
+  frame=index;
+  const [,title,description,next]=checks?checksFrame:frames[index];
+  $('.eyebrow').textContent='Frame 0'+(index+1)+' / 0'+frames.length;
+  $('h1').textContent=cancelled?'Creation cancelled':title;
+  $('.caption p').textContent=cancelled?'No new branch, worktree or tab. Focus stays on the same editor.':description;
+  $('.next span').textContent=next;
+  $('.back').disabled=index===0;
+  const tabs=$('.tabs');
+  tabs.replaceChildren();
+  const active=checks?3:[0,1,1,1,2,2,2,1][index];
+  (index<4?recording.tabs:index===4?recording.after:recording.parallel).forEach((name,i)=>{
+    const tab=draw(tabs,'div','tab'+(i===active?' active':''));
+    if(i===active)tab.setAttribute('aria-current','true');
+    icon(tab,name==='Checks'?'shell':'branch');draw(tab,'span','',name);
+  });
+  $('#display').replaceChildren();
+  const picker=['choose',null,'type','confirm',null,'return','tasks',null][index];
+  $('.session .label').textContent=picker?'Picker reconstruction':'Rex capture';
+  if(picker)menu(recording[picker],picker);
+  else if(index===4)terminal($('#display'),'terminal','Shell','Focused',recording.shell);
+  else if(checks)terminal($('#display'),'terminal','Checks','Focused',recording.checks);
+  else editor();
+  steps[last].setAttribute('aria-label',frames.length+'. '+(checks?checksFrame:frames[last])[1]);
+  steps.forEach((step,i)=>{
+    step.className='step'+(i===index?' now':i<index?' done':'');
+    step.setAttribute('aria-current',i===index?'step':'false');
+    step.firstChild.replaceChildren();
+    if(i<index)icon(step.firstChild,'check');
+  });
+  try{history.replaceState(null,'',checks?'#checks':'#'+(index+1))}catch{}
+}
+function auto(on){
+  clearTimeout(timer);
+  playing=on;
+  $('#play span').textContent=on?'Pause':'Play';
+  $('#play').setAttribute('aria-label',on?'Pause walkthrough':'Play walkthrough');
+  $('#play use').setAttribute('href',on?'#pause':'#start');
+  if(on)timer=setTimeout(()=>{show(frame+1);auto(frame<last)},6200);
+}
+function go(index,cancelled=false,checks=false){
+  auto(false);
+  show(Math.min(last,Math.max(0,index)),cancelled,checks);
+}
+$('.back').onclick=()=>go(frame-1);
+$('.next').onclick=()=>go(frame===last?0:frame+1);
+$('#play').onclick=()=>{if(!playing&&frame===last)show(0);auto(!playing)};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)auto(false)});
+document.addEventListener('keydown',e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+  if(e.key==='ArrowLeft')go(frame-1);
+  if(e.key==='ArrowRight'&&frame<last)go(frame+1);
+  if(e.key==='Escape')auto(false);
+});
+let touch;
+$('.stage').addEventListener('touchstart',e=>{touch=e.touches.length===1?e.touches[0]:null},{passive:true});
+$('.stage').addEventListener('touchend',e=>{
+  if(!touch)return;
+  const dx=e.changedTouches[0].clientX-touch.clientX;
+  const dy=e.changedTouches[0].clientY-touch.clientY;
+  touch=null;
+  if(Math.abs(dx)>55&&Math.abs(dx)>Math.abs(dy)*1.4&&(dx>0||frame<last))go(frame+(dx<0?1:-1));
+},{passive:true});
+function fromHash(){
+  if(location.hash==='#checks')go(last,false,true);
+  else go(/^#[1-8]$/.test(location.hash)?Number(location.hash[1])-1:0);
+}
+window.addEventListener('hashchange',fromHash);
+fromHash();
+</script>
+</body></html>

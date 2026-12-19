@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Try the navigator without installing a plugin or reloading the app.
+set -eu
+here=$(cd -P "$(dirname "$0")" && pwd)
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+  printf '%s\n' 'worktrees [--sidebar] [REPOSITORY]    Browse in a focused local Rex pane.' \
+    'worktrees --demo                      Try the same controls on sample data.' \
+    'No edits to init.lua or other plugins. Press ? for keys.'
+  exit 0
+fi
+cli=$(command -v rex) || { echo 'Install the Rex CLI first.' >&2; exit 1; }
+if [[ ${1:-} == --demo ]]; then
+  [[ -t 0 && -t 1 ]] || { echo 'Open the demo in a terminal.' >&2; exit 1; }
+  read -r LINES COLUMNS < <(stty size)
+  export LINES COLUMNS
+  args=("$cli" --autostart=false 'do')
+  if [[ -n ${REX_BLOCK:-} ]]; then args+=(-s "$REX_BLOCK" -b "$REX_BLOCK"); fi
+  exec /bin/sh "$here/terminal" "${args[@]}" "$here/view.lua" demo=true
+fi
+if [[ ! -t 0 || -z ${REX_BLOCK:-} ]]; then
+  echo 'Run in a focused Rex pane, or try worktrees --demo in a terminal.' >&2
+  exit 1
+fi
+case "${REX_SERVER:-}" in
+  ''|unix://*) ;;
+  *) echo 'This preview requires a local Rex Unix socket.' >&2; exit 1 ;;
+esac
+args=("bin=$cli")
+if [[ ${1:-} == --sidebar ]]; then
+  args+=("sidebar=yes")
+  shift
+fi
+if [[ $# == 1 ]]; then
+  dir=$(cd -P -- "$1" && pwd)
+  args+=("dir=$dir")
+elif [[ $# != 0 ]]; then
+  echo 'Expected at most one repository directory.' >&2
+  exit 1
+fi
+exec "$cli" --autostart=false 'do' -s "$REX_BLOCK" -b "$REX_BLOCK" "$here/open.lua" "${args[@]}"
