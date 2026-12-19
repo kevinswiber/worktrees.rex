@@ -34,6 +34,13 @@ function M.needs_attention(p)
   return p.state == "blocked" or p.state == "error" or (p.state == "working" and p.needs_input == true)
 end
 
+-- A single-pane tab represents its pane. Never dismiss a whole group.
+function M.reviewable(n)
+  if n and (n.kind == "pane" or (n.kind == "tab" and n.panes == 1)) and n.target.completion then
+    return n.target
+  end
+end
+
 function M.summary(n)
   if n.state == "working" and (n.target or n).needs_input then
     return M.label.working .. " · " .. M.label.blocked
@@ -43,10 +50,21 @@ end
 
 function M.status(p)
   local label = M.summary(p)
+  if p.completion then
+    return label .. " · New"
+  end
   if p.progress and p.progress >= 0 and p.progress <= 100 and (p.state == "working" or p.state == "blocked") then
     return label .. "  " .. p.progress .. "%"
   end
   return label
+end
+
+-- An agent can be replaced in the same pane and the same checkout.
+function M.same_assignment(a, b)
+  if not a or not b then
+    return a == b
+  end
+  return a.repo == b.repo and a.path == b.path and a.pid == b.pid and a.program == b.program
 end
 
 function M.add(tree, p)
@@ -88,15 +106,17 @@ local function aggregate(n, parent, index, nav)
     n.panes = 1
     n.waiting = M.needs_attention(n) and 1 or 0
     n.running = n.state == "working" and 1 or 0
+    n.completed = n.completion and 1 or 0
     return
   end
   n.target, n.current, n.state = nil, false, "closed"
-  n.panes, n.waiting, n.running = 0, 0, 0
+  n.panes, n.waiting, n.running, n.completed = 0, 0, 0, 0
   for _, child in ipairs(n.children) do
     aggregate(child, n, index, nav)
     n.panes = n.panes + child.panes
     n.waiting = n.waiting + child.waiting
     n.running = n.running + child.running
+    n.completed = n.completed + child.completed
     if child.current then
       n.current = true
     end
@@ -203,12 +223,13 @@ end
 
 function Nav:recount()
   self.index = {}
-  self.total, self.waiting, self.running = 0, 0, 0
+  self.total, self.waiting, self.running, self.completed = 0, 0, 0, 0
   self.current = nil
   for _, r in ipairs(self.repos) do
     aggregate(r, nil, self.index, self)
     self.total = self.total + #r.children
     self.waiting, self.running = self.waiting + r.waiting, self.running + r.running
+    self.completed = self.completed + r.completed
   end
 end
 
@@ -306,7 +327,7 @@ end
 
 -- Use pane IDs even for a single-pane tab and for a folded checkout. Start
 -- after the anchor in the full tree, wrapping once without visiting it again.
-function Nav:waiting_after(block)
+local function after(self, block, field)
   local passed = false
   local first
   for _, r in ipairs(self.repos) do
@@ -315,7 +336,7 @@ function Nav:waiting_after(block)
         for _, p in ipairs(w.children) do
           if p.block_id == block then
             passed = true
-          elseif p.waiting > 0 and not t.unavailable then
+          elseif p[field] > 0 and not t.unavailable then
             if passed then
               return p
             end
@@ -328,15 +349,23 @@ function Nav:waiting_after(block)
   return first
 end
 
-function Nav:next_waiting()
+function Nav:waiting_after(block)
+  return after(self, block, "waiting")
+end
+
+function Nav:completed_after(block)
+  return after(self, block, "completed")
+end
+
+local function reveal_next(self, field)
   local selected = self:selected()
   local anchor = self.current
   if selected and (selected.kind == "pane" or (selected.kind == "tab" and #selected.children == 1)) then
     anchor = selected.target
   end
-  local next_item = self:waiting_after(anchor and anchor.block_id)
-  -- The tree can still reveal the only waiting pane to read its prompt.
-  if not next_item and anchor and anchor.waiting > 0 then
+  local next_item = after(self, anchor and anchor.block_id, field)
+  -- Unlike a direct jump, the browser can preview the current pane.
+  if not next_item and anchor and anchor[field] > 0 and not M.tree(anchor).unavailable then
     next_item = anchor
   end
   if not next_item then
@@ -344,6 +373,14 @@ function Nav:next_waiting()
   end
   self:reveal(M.expandable(next_item.parent) and next_item or next_item.parent)
   return true
+end
+
+function Nav:next_waiting()
+  return reveal_next(self, "waiting")
+end
+
+function Nav:next_completed()
+  return reveal_next(self, "completed")
 end
 
 -- Save only row identities and disclosure state. A restored ID is looked up

@@ -176,6 +176,88 @@ fallback if [Rex exposes pending questions directly](https://discord.com/channel
 The [attention test](../tests/attention.py) exercises both title frames,
 a cleared request, live refresh, Next and Return on an isolated Rex server.
 
+## 10. Keep a separate list of completed panes · Trial
+
+A question can stop a task. A finished task can wait. Keep `!`, Tab and
+**Next Waiting Agent** for questions and errors. Opt in with `done_key`
+or `completions = true`. In the tree, `d` previews the next result and
+`D` dismisses the selected pane’s result. **Next Completed Task** jumps
+directly. Both shortcuts share the same return point. Cycling through
+pending panes works across folded groups without adding a filter mode.
+
+Rex’s [program status](https://www.superlogical.com/rex/docs/build/program-status)
+records include `state` and `updated_at`. The API we tested on stable 1.0.1
+and snapshot 3416 gives no [read receipt](https://discord.com/channels/1546797889009881158/1573121171795349535).
+A tab can keep a focused pane even when nobody is looking at it. Treating
+focus as a read receipt would silently hide some results.
+
+A **● Done** dot means the pane has a timestamped result still to review
+in Worktrees. On first use this includes existing results. A pane with
+several finished tasks gets one stop. Show a fresh report in the inspector.
+An active, blocked or failed task in the same pane takes priority. Store
+the exact set of Done timestamps when the user opens that result from the
+tree, jumps to it or explicitly dismisses it. A shortcut counts once Rex
+focuses the block and queues selection for the client. There is no delivery
+confirmation from the app. Recheck the result before acting. A new report
+can then bring back the dot, while clearing an old one cannot.
+
+Each pane has its own private file, shared by clients using the same state
+directory. Files contain only timestamps. A missing or unreadable file can
+show a result again. No viewer changes Rex notifications. If Rex exposes
+native read state, revisit the first-run behavior and visits outside
+Worktrees. The [completion tests](../tests/completions.py) exercise repeated
+reports, multiple tasks, dismissal and return on an isolated server.
+
+## 11. Show the selected tab before focusing its pane · Trial
+
+Rex can [focus a pane on the server while the app still shows the previous tab](https://discord.com/channels/1546797889009881158/1564508870465036289).
+Closing the tree then reveals the previous terminal. Opening it again can put a
+new floating layer in the hidden tab. A successful server call alone cannot
+tell us which tab the user sees.
+
+On a key or palette invocation, queue the browser’s tab on the initiating app.
+Keep one browser per tab and the bounded focus check from decision 8. For
+Enter across tabs, ask that app to [select the destination](https://www.superlogical.com/rex/docs/reference/mac-actions#action-session-select)
+with [`client.perform`](https://www.superlogical.com/rex/docs/reference/api#clientperform).
+This step comes first because [the app can restore a remembered split](https://discord.com/channels/1546797889009881158/1577864785599398031).
+Check the destination again, focus the exact block and read back the active
+window and focused block before closing. A switch between splits in the same
+tab needs only the server.
+
+This costs an app round trip and requires Remote Control for an app’s
+cross-tab switch from the floating terminal. On refusal, keep the browser
+open and recommend Quick Switch. Create a new tab in the background so a
+refusal leaves the browser focused and a retry can reuse the tab. The native
+actions can queue selection directly. The [tab tests](../tests/visible_tab.py)
+use a real Rex server and script the app response. The server readback cannot
+confirm what the app rendered. Revisit this if Rex offers one client action
+that selects an exact block and confirms it is visible.
+
+## 12. Let a running agent belong to another checkout · Trial
+
+Two agents can start in the same directory and work on different repositories.
+Rex exposes a foreground directory and program status. Neither identifies every
+checkout an agent edits. Tab names can be renamed or duplicated. Guessing from
+a title, a transcript or recent file changes could send another pane to the
+wrong project.
+
+Keep directory discovery as the default. **Assign Pane to Worktree…** gives
+one running program an explicit checkout. Accept a listed checkout or, when
+discovery is enabled, a path resolved through Git. Recheck the source pane,
+program and destination before saving. Reuse this placement in the tree,
+pickers, branch creation and agent navigation. Show **↗** and the actual
+directory so the difference is visible. **Follow terminal directory** clears
+the assignment. No command is sent to the terminal.
+
+The browser and actions run in separate processes. Share one private file per
+block and require the same server instance, process ID and program name. Check
+the repository and checkout against the current Git inventory. An assignment
+can resume when the original program returns to the foreground. It cannot
+follow a task across agent restarts. The [assignment tests](../tests/assignment.py)
+exercise two programs in one directory, a different repository, a missing
+checkout, a stale menu and a replacement program. Revisit manual assignment
+if agents can report a reliable per-task checkout to Rex.
+
 ## What would change the decision
 
 Try **Worktrees…** with one existing split, two tabs for the same checkout,

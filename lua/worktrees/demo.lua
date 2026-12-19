@@ -39,6 +39,7 @@ function M.new()
       block_id = "b" .. id,
       name = name,
       state = state,
+      completion = state == "done" and "sample" or nil,
       detail = detail,
       current = current,
       focused = current,
@@ -87,7 +88,7 @@ function M.new()
   return nav
 end
 
-function M.open(nav, n, here)
+function M.open(nav, n, here, back)
   local tree = Model.tree(n)
   local p = n.target
   if here or (here == nil and not p) then
@@ -134,13 +135,17 @@ function M.open(nav, n, here)
   end
   nav.route = nil
   p.current = true
+  if not back then
+    p.completion = nil
+  end
   nav:recount()
   nav.open[tree.id] = true
   nav:reveal(Model.expandable(p.parent) and p or p.parent)
   return "Demo  /  " .. p.session .. "  /  " .. p.window .. "  /  " .. p.name
 end
 
-function M.shortcut(nav, back)
+function M.shortcut(nav, key)
+  local back = key == "["
   local origin = nav.current
   local p
   if back then
@@ -148,6 +153,11 @@ function M.shortcut(nav, back)
       return "No return point for this pane"
     end
     p = nav.index["pane:" .. nav.route.home.block_id]
+  elseif key == "m" then
+    p = nav:completed_after(origin.block_id)
+    if not p then
+      return "No other new completions"
+    end
   else
     p = nav:waiting_after(origin.block_id)
     if not p then
@@ -158,7 +168,7 @@ function M.shortcut(nav, back)
   if not back then
     route = Route.extend(nav.route, origin, p)
   end
-  M.open(nav, p)
+  M.open(nav, p, nil, back)
   nav.route = route
   return (back and "Back to " or "Jumped to ") .. p.name .. "  /  " .. p.session .. "  /  " .. p.window
 end

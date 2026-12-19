@@ -1,6 +1,7 @@
 local Host = require("worktrees.host")
 local Worker = require("worktrees.worker")
 local Route = require("worktrees.route")
+local State = require("worktrees.state")
 local Text = require("worktrees.text")
 local Model = require("worktrees.model")
 local Picker = require("worktrees.picker")
@@ -79,7 +80,15 @@ local function pick(config, ctx, opened)
     return
   end
   if plan then
-    Host.check_base(opts, base)
+    if base.current then
+      -- A task can change projects without changing its terminal directory.
+      local current = Host.model(Worker.call("scan", opts)).current
+      local live = Model.tree(current)
+      if not live or live.id ~= base.id or not Model.same_assignment(nav.current.assignment, current.assignment) then
+        error("The starting checkout changed. Reopen Worktrees.", 0)
+      end
+    end
+    Host.check_source(opts)
     local finish, why = Git.start(base, plan, 7)
     if not finish then
       error(Text.clean(why), 0)
@@ -104,6 +113,17 @@ local function pick(config, ctx, opened)
   end
   rex.client.queue("session.select", { session_id = result.session_id, window_id = result.window_id })
   return result
+end
+
+local function assign(config, ctx)
+  local opts = context(config, ctx)
+  local program = Host.assignment_source(opts)
+  opts.picker = true
+  local nav = Host.model(Worker.call("scan", opts))
+  local tree = Picker.assignment(nav, program, opts.discover ~= false)
+  if tree ~= nil then
+    return Host.assign(opts, program, tree or nil)
+  end
 end
 
 local function jump(config, ctx, args)
@@ -161,7 +181,7 @@ local function jump(config, ctx, args)
     path = tree.path,
     unavailable = tree.unavailable,
     parent = { id = tree.parent.id },
-    target = p and { id = p.id, session_id = p.session_id, window_id = p.window_id },
+    target = p and { id = p.id, session_id = p.session_id, window_id = p.window_id, assignment = p.assignment },
   }
   local result = Worker.call("open", opts)
   rex.client.queue("session.select", { session_id = result.session_id, window_id = result.window_id })
@@ -190,7 +210,12 @@ local function navigation(config)
       return result
     end
     rex.client.queue("session.select", { session_id = result.session_id, window_id = result.window_id })
-    if kind == "next" then
+    if kind == "done" then
+      -- Only acknowledge after Rex accepted both the focus and client action.
+      local _, warning = State.review(result)
+      result.completion, result.warning = nil, warning
+    end
+    if kind ~= "return" then
       route = Route.extend(route, from, result)
       if route then
         route.instance = opts.instance
@@ -266,19 +291,31 @@ local function create_browser(config, ctx, opts, revision)
   return { layer_id = layer.layer_id, block_id = layer.block_ids[1] }, layer.revision
 end
 
+local function completions(config)
+  return config.completions == true or type(config.done_key) == "string"
+end
+
 -- The first process visible in a brand-new terminal can still be Rex's
 -- launcher. Remember just the last creation to bridge that brief interval.
 local last_browser
 function M.open(config, ctx)
   local opts = context(config, ctx)
+  opts.completions = completions(config)
+  opts.app = Host.app_client(opts) ~= nil
   local target, revision = Host.resume_browser(opts, last_browser)
   local created = target == nil
   if created then
     target, revision = create_browser(config, ctx, opts, revision)
     last_browser = target
   end
-  if ctx.origin == "palette" and opts.origin ~= target.block_id then
-    Worker.after_palette(opts, target, revision, created)
+  -- The app may still be showing another tab after a server-side switch.
+  -- Queue on the initiating key/palette action only, never from a script.
+  local show = opts.app and (ctx.origin == "key" or ctx.origin == "palette")
+  if show then
+    rex.client.queue("session.select", { session_id = opts.session_id, window_id = opts.window_id })
+  end
+  if (show or ctx.origin == "palette") and opts.origin ~= target.block_id then
+    Worker.after_open(opts, target, revision, created)
   end
   return target
 end
@@ -324,6 +361,16 @@ function M.setup(opts)
       return jump(opts, ctx, args or {})
     end,
   })
+  rex.action({
+    name = "worktrees_assign",
+    title = "Assign Pane to Worktree…",
+    category = "Worktrees",
+    description = "Group this running program with another checkout or follow its terminal directory.",
+    keywords = "agent pane worktree pin assign directory project",
+    run = function(ctx)
+      return assign(opts, ctx)
+    end,
+  })
   local switch = navigation(opts)
   rex.action({
     name = "worktrees_next",
@@ -335,11 +382,26 @@ function M.setup(opts)
       return switch("next", ctx)
     end,
   })
+  if completions(opts) then
+    rex.action({
+      name = "worktrees_done",
+      title = "Next Completed Task",
+      category = "Worktrees",
+      description = "Focus the next Done result you haven't reviewed in Worktrees.",
+      keywords = "jump agent done review result worktree",
+      run = function(ctx)
+        return switch("done", ctx)
+      end,
+    })
+    if opts.done_key then
+      rex.bind(opts.done_key, "worktrees_done")
+    end
+  end
   rex.action({
     name = "worktrees_return",
     title = "Return to Previous Task",
     category = "Worktrees",
-    description = "Return to the pane you left before jumping through waiting agents.",
+    description = "Return to the pane you left before the first jump.",
     keywords = "back agent return worktree",
     run = function(ctx)
       return switch("return", ctx)

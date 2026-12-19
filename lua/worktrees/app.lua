@@ -6,10 +6,14 @@ local Route = require("worktrees.route")
 local Demo = require("worktrees.demo")
 
 local NO_WAITING = "No panes need attention"
+local NO_DONE = "No new completions"
 local App = {}
 App.__index = App
 
 function App.new(opts)
+  if opts.demo then
+    opts.completions = true
+  end
   local nav = opts.demo and Demo.new() or Host.scan(opts)
   return setmetatable({
     opts = opts,
@@ -27,7 +31,7 @@ function App:warn(message)
 end
 
 function App:update(snapshot, automatic)
-  if snapshot.waiting > 0 and self.message == NO_WAITING then
+  if (snapshot.waiting > 0 and self.message == NO_WAITING) or (snapshot.completed > 0 and self.message == NO_DONE) then
     self.message = nil
   end
   local old = self.nav
@@ -66,6 +70,14 @@ function App:update(snapshot, automatic)
       not n
       or n.id ~= previous.id
       or (n.kind ~= "repo" and (previous.target or n.target) and not Route.same(previous.target, n.target))
+      or (
+        n.target
+        and previous.target
+        and (
+          not Model.same_assignment(previous.target.assignment, n.target.assignment)
+          or (previous.target.completion and previous.target.completion ~= n.target.completion)
+        )
+      )
     then
       self.message = "Selection changed. Check the highlighted row."
       self.replaced = true
@@ -103,8 +115,31 @@ function App:open(n, here)
       self:refresh()
     end
   else
+    if n.target and n.target.completion and Route.same(n.target, result) then
+      require("worktrees.state").review(n.target)
+    end
     self.done = true
   end
+end
+
+function App:review(n)
+  local p = Model.reviewable(n)
+  if not p then
+    self.message = self.nav.completed > 0 and "Press d to select a new result" or NO_DONE
+    return
+  end
+  if self.demo then
+    p.completion = nil
+    self.nav:recount()
+  else
+    local ok, why = Host.review(self.opts, p)
+    self:refresh()
+    if not ok then
+      self:warn(why)
+      return
+    end
+  end
+  self.message = "Reviewed in Worktrees"
 end
 
 function App:finish_creation(err)
@@ -235,7 +270,11 @@ function App:handle(key, value)
     if
       key == "enter"
       or key == "click"
-      or (self.mode == "browse" and key == "text" and (value == "t" or value == "s" or value == "n" or value == "+"))
+      or (
+        self.mode == "browse"
+        and key == "text"
+        and (value == "t" or value == "s" or value == "n" or value == "+" or value == "D")
+      )
     then
       self.message = "Selection changed. Check the highlighted row and try again."
       return
@@ -303,8 +342,8 @@ function App:handle(key, value)
   end
   if key == "q" then
     self.done = true
-  elseif self.demo and (key == "]" or key == "[") then
-    self.message = Demo.shortcut(nav, key == "[")
+  elseif self.demo and (key == "]" or key == "[" or key == "m") then
+    self.message = Demo.shortcut(nav, key)
   elseif key == "i" then
     self.details = not self.details
   elseif key == "?" then
@@ -318,6 +357,12 @@ function App:handle(key, value)
     if not nav:next_waiting() then
       self.message = NO_WAITING
     end
+  elseif key == "d" and self.opts.completions then
+    if not nav:next_completed() then
+      self.message = NO_DONE
+    end
+  elseif key == "D" and self.opts.completions then
+    self:review(n)
   elseif key == "up" or key == "k" then
     nav:select(nav.cursor - 1)
   elseif key == "down" or key == "j" then

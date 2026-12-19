@@ -20,7 +20,7 @@ svg{stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-l
 .logo h1{color:#f2f7fd}
 .meta{font:12px var(--mono);color:var(--muted)}
 .controls{padding:21px 0 14px}
-button{border:1px solid var(--edge);background:#17212b;color:inherit;padding:7px 12px;display:inline-flex;align-items:center;gap:10px;border-radius:8px;font:500 14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer}
+button{border:1px solid var(--edge);background:#17212b;color:inherit;padding:7px 10px;display:inline-flex;align-items:center;gap:8px;border-radius:8px;font:500 14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer}
 button:hover,button[aria-pressed=true]{background:#203638;color:#baefd8;border-color:#3a6858}
 button:focus-visible,#screen:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
 button.flat{background:transparent;color:var(--muted);border-color:transparent}
@@ -50,6 +50,8 @@ kbd{font:12px/1.2 var(--mono);color:#a3b1c1}
 #frame.narrow{max-width:560px;margin:auto}
 #actions{display:flex;gap:8px;flex-wrap:wrap}
 [hidden]{display:none!important}
+@media(max-width:1180px){.browse{order:3;width:100%}}
+@media(pointer:coarse){button{min-height:44px}}
 @media(max-width:780px){main{width:96vw;padding-top:18px}header{padding:0 5px 13px}.controls{padding:12px 0;gap:6px}.commands{gap:5px}button{padding:7px 10px;font-size:13px}.meta,kbd,#compact{display:none}#screen,#measure{font-size:12px}.foot{font-size:13px}.foot p{order:2}h1{font-size:19px}}
 </style>
 </head>
@@ -62,8 +64,12 @@ kbd{font:12px/1.2 var(--mono);color:#a3b1c1}
   <div class="controls">
     <div class="commands">
       <button data-key="]" class="mint" title="Next Waiting Agent, Control Command N in Rex">Next agent <kbd>⌃⌘N</kbd></button>
+      <button data-key="m" title="Next Completed Task, Control Command M in Rex">Next result <kbd>⌃⌘M</kbd></button>
       <button data-key="[" id="back" disabled title="Return to Previous Task, Control Command B in Rex">Return <kbd>⌃⌘B</kbd></button>
-      <button data-key="!">Reveal <kbd>!</kbd></button>
+    </div>
+    <div class="commands browse">
+      <button data-key="!" title="Highlight a waiting pane without changing focus">Show waiting <kbd>!</kbd></button>
+      <button data-key="d" title="Preview a result without changing focus">Show done <kbd>d</kbd></button>
       <button data-key="/">Find <kbd>/</kbd></button>
       <button data-key="n">New worktree <kbd>n</kbd></button>
     </div>
@@ -77,7 +83,7 @@ kbd{font:12px/1.2 var(--mono);color:#a3b1c1}
   <span id="measure">MMMMMMMMMM</span>
   <input id="edit" aria-label="Type a search or new branch" autocomplete="off" spellcheck="false" hidden>
   <div class="foot">
-    <p id="tip" aria-live="polite">Try Next agent twice, then Return to the editor. Changes stay in the demo.</p>
+    <p id="tip" aria-live="polite">Try Next agent, Next result, then Return to the editor.</p>
     <div id="actions"></div>
   </div>
 </main>
@@ -282,6 +288,13 @@ function M.needs_attention(p)
   return p.state == "blocked" or p.state == "error" or (p.state == "working" and p.needs_input == true)
 end
 
+-- A single-pane tab represents its pane. Never dismiss a whole group.
+function M.reviewable(n)
+  if n and (n.kind == "pane" or (n.kind == "tab" and n.panes == 1)) and n.target.completion then
+    return n.target
+  end
+end
+
 function M.summary(n)
   if n.state == "working" and (n.target or n).needs_input then
     return M.label.working .. " · " .. M.label.blocked
@@ -291,10 +304,21 @@ end
 
 function M.status(p)
   local label = M.summary(p)
+  if p.completion then
+    return label .. " · New"
+  end
   if p.progress and p.progress >= 0 and p.progress <= 100 and (p.state == "working" or p.state == "blocked") then
     return label .. "  " .. p.progress .. "%"
   end
   return label
+end
+
+-- An agent can be replaced in the same pane and the same checkout.
+function M.same_assignment(a, b)
+  if not a or not b then
+    return a == b
+  end
+  return a.repo == b.repo and a.path == b.path and a.pid == b.pid and a.program == b.program
 end
 
 function M.add(tree, p)
@@ -336,15 +360,17 @@ local function aggregate(n, parent, index, nav)
     n.panes = 1
     n.waiting = M.needs_attention(n) and 1 or 0
     n.running = n.state == "working" and 1 or 0
+    n.completed = n.completion and 1 or 0
     return
   end
   n.target, n.current, n.state = nil, false, "closed"
-  n.panes, n.waiting, n.running = 0, 0, 0
+  n.panes, n.waiting, n.running, n.completed = 0, 0, 0, 0
   for _, child in ipairs(n.children) do
     aggregate(child, n, index, nav)
     n.panes = n.panes + child.panes
     n.waiting = n.waiting + child.waiting
     n.running = n.running + child.running
+    n.completed = n.completed + child.completed
     if child.current then
       n.current = true
     end
@@ -451,12 +477,13 @@ end
 
 function Nav:recount()
   self.index = {}
-  self.total, self.waiting, self.running = 0, 0, 0
+  self.total, self.waiting, self.running, self.completed = 0, 0, 0, 0
   self.current = nil
   for _, r in ipairs(self.repos) do
     aggregate(r, nil, self.index, self)
     self.total = self.total + #r.children
     self.waiting, self.running = self.waiting + r.waiting, self.running + r.running
+    self.completed = self.completed + r.completed
   end
 end
 
@@ -554,7 +581,7 @@ end
 
 -- Use pane IDs even for a single-pane tab and for a folded checkout. Start
 -- after the anchor in the full tree, wrapping once without visiting it again.
-function Nav:waiting_after(block)
+local function after(self, block, field)
   local passed = false
   local first
   for _, r in ipairs(self.repos) do
@@ -563,7 +590,7 @@ function Nav:waiting_after(block)
         for _, p in ipairs(w.children) do
           if p.block_id == block then
             passed = true
-          elseif p.waiting > 0 and not t.unavailable then
+          elseif p[field] > 0 and not t.unavailable then
             if passed then
               return p
             end
@@ -576,15 +603,23 @@ function Nav:waiting_after(block)
   return first
 end
 
-function Nav:next_waiting()
+function Nav:waiting_after(block)
+  return after(self, block, "waiting")
+end
+
+function Nav:completed_after(block)
+  return after(self, block, "completed")
+end
+
+local function reveal_next(self, field)
   local selected = self:selected()
   local anchor = self.current
   if selected and (selected.kind == "pane" or (selected.kind == "tab" and #selected.children == 1)) then
     anchor = selected.target
   end
-  local next_item = self:waiting_after(anchor and anchor.block_id)
-  -- The tree can still reveal the only waiting pane to read its prompt.
-  if not next_item and anchor and anchor.waiting > 0 then
+  local next_item = after(self, anchor and anchor.block_id, field)
+  -- Unlike a direct jump, the browser can preview the current pane.
+  if not next_item and anchor and anchor[field] > 0 and not M.tree(anchor).unavailable then
     next_item = anchor
   end
   if not next_item then
@@ -592,6 +627,14 @@ function Nav:next_waiting()
   end
   self:reveal(M.expandable(next_item.parent) and next_item or next_item.parent)
   return true
+end
+
+function Nav:next_waiting()
+  return reveal_next(self, "waiting")
+end
+
+function Nav:next_completed()
+  return reveal_next(self, "completed")
 end
 
 -- Save only row identities and disclosure state. A restored ID is looked up
@@ -1131,6 +1174,7 @@ function M.new()
       block_id = "b" .. id,
       name = name,
       state = state,
+      completion = state == "done" and "sample" or nil,
       detail = detail,
       current = current,
       focused = current,
@@ -1179,7 +1223,7 @@ function M.new()
   return nav
 end
 
-function M.open(nav, n, here)
+function M.open(nav, n, here, back)
   local tree = Model.tree(n)
   local p = n.target
   if here or (here == nil and not p) then
@@ -1226,13 +1270,17 @@ function M.open(nav, n, here)
   end
   nav.route = nil
   p.current = true
+  if not back then
+    p.completion = nil
+  end
   nav:recount()
   nav.open[tree.id] = true
   nav:reveal(Model.expandable(p.parent) and p or p.parent)
   return "Demo  /  " .. p.session .. "  /  " .. p.window .. "  /  " .. p.name
 end
 
-function M.shortcut(nav, back)
+function M.shortcut(nav, key)
+  local back = key == "["
   local origin = nav.current
   local p
   if back then
@@ -1240,6 +1288,11 @@ function M.shortcut(nav, back)
       return "No return point for this pane"
     end
     p = nav.index["pane:" .. nav.route.home.block_id]
+  elseif key == "m" then
+    p = nav:completed_after(origin.block_id)
+    if not p then
+      return "No other new completions"
+    end
   else
     p = nav:waiting_after(origin.block_id)
     if not p then
@@ -1250,7 +1303,7 @@ function M.shortcut(nav, back)
   if not back then
     route = Route.extend(nav.route, origin, p)
   end
-  M.open(nav, p)
+  M.open(nav, p, nil, back)
   nav.route = route
   return (back and "Back to " or "Jumped to ") .. p.name .. "  /  " .. p.session .. "  /  " .. p.window
 end
@@ -1283,10 +1336,14 @@ local Route = require("worktrees.route")
 local Demo = require("worktrees.demo")
 
 local NO_WAITING = "No panes need attention"
+local NO_DONE = "No new completions"
 local App = {}
 App.__index = App
 
 function App.new(opts)
+  if opts.demo then
+    opts.completions = true
+  end
   local nav = opts.demo and Demo.new() or Host.scan(opts)
   return setmetatable({
     opts = opts,
@@ -1304,7 +1361,7 @@ function App:warn(message)
 end
 
 function App:update(snapshot, automatic)
-  if snapshot.waiting > 0 and self.message == NO_WAITING then
+  if (snapshot.waiting > 0 and self.message == NO_WAITING) or (snapshot.completed > 0 and self.message == NO_DONE) then
     self.message = nil
   end
   local old = self.nav
@@ -1343,6 +1400,14 @@ function App:update(snapshot, automatic)
       not n
       or n.id ~= previous.id
       or (n.kind ~= "repo" and (previous.target or n.target) and not Route.same(previous.target, n.target))
+      or (
+        n.target
+        and previous.target
+        and (
+          not Model.same_assignment(previous.target.assignment, n.target.assignment)
+          or (previous.target.completion and previous.target.completion ~= n.target.completion)
+        )
+      )
     then
       self.message = "Selection changed. Check the highlighted row."
       self.replaced = true
@@ -1380,8 +1445,31 @@ function App:open(n, here)
       self:refresh()
     end
   else
+    if n.target and n.target.completion and Route.same(n.target, result) then
+      require("worktrees.state").review(n.target)
+    end
     self.done = true
   end
+end
+
+function App:review(n)
+  local p = Model.reviewable(n)
+  if not p then
+    self.message = self.nav.completed > 0 and "Press d to select a new result" or NO_DONE
+    return
+  end
+  if self.demo then
+    p.completion = nil
+    self.nav:recount()
+  else
+    local ok, why = Host.review(self.opts, p)
+    self:refresh()
+    if not ok then
+      self:warn(why)
+      return
+    end
+  end
+  self.message = "Reviewed in Worktrees"
 end
 
 function App:finish_creation(err)
@@ -1512,7 +1600,11 @@ function App:handle(key, value)
     if
       key == "enter"
       or key == "click"
-      or (self.mode == "browse" and key == "text" and (value == "t" or value == "s" or value == "n" or value == "+"))
+      or (
+        self.mode == "browse"
+        and key == "text"
+        and (value == "t" or value == "s" or value == "n" or value == "+" or value == "D")
+      )
     then
       self.message = "Selection changed. Check the highlighted row and try again."
       return
@@ -1580,8 +1672,8 @@ function App:handle(key, value)
   end
   if key == "q" then
     self.done = true
-  elseif self.demo and (key == "]" or key == "[") then
-    self.message = Demo.shortcut(nav, key == "[")
+  elseif self.demo and (key == "]" or key == "[" or key == "m") then
+    self.message = Demo.shortcut(nav, key)
   elseif key == "i" then
     self.details = not self.details
   elseif key == "?" then
@@ -1595,6 +1687,12 @@ function App:handle(key, value)
     if not nav:next_waiting() then
       self.message = NO_WAITING
     end
+  elseif key == "d" and self.opts.completions then
+    if not nav:next_completed() then
+      self.message = NO_DONE
+    end
+  elseif key == "D" and self.opts.completions then
+    self:review(n)
   elseif key == "up" or key == "k" then
     nav:select(nav.cursor - 1)
   elseif key == "down" or key == "j" then
@@ -1678,18 +1776,29 @@ local function header(app, width)
   if app.demo then
     l:put("   DEMO", "iris", true)
   end
-  local wait = nav.waiting > 0 and ("● " .. nav.waiting .. " waiting") or ""
-  local active = nav.running > 0 and ("● " .. nav.running .. " working") or ""
-  local gap = active ~= "" and wait ~= "" and "   " or ""
+  -- Keep requests for input visible first as the sidebar gets narrower.
+  local labels, used = {}, 0
+  local function add(value, name, color)
+    if value == 0 then
+      return
+    end
+    local text = (#labels > 0 and "   " or "") .. "● " .. value .. " " .. name
+    local size = Text.width(text)
+    if used + size + 2 <= l.left then
+      labels[#labels + 1] = { text, color }
+      used = used + size
+    end
+  end
+  add(nav.waiting, "waiting", "sun")
+  add(nav.completed, "done", "sky")
+  add(nav.running, "working", "leaf")
   local total = "   " .. count(#nav.repos, "repo") .. "  /  " .. count(nav.total, "worktree")
-  if l.left > Text.width(total .. wait .. gap .. active) + 4 then
+  if l.left > Text.width(total) + used + 4 then
     l:put(total, "soft")
   end
-  if l.left < Text.width(active .. wait .. gap) + 2 then
-    active, gap = "", ""
-  end
-  if l.left >= Text.width(wait .. gap .. active) + 2 then
-    l:space(l.left - Text.width(wait .. gap .. active) - 2):put(wait, "sun", true):put(gap):put(active, "leaf")
+  l:space(l.left - used - 2)
+  for _, item in ipairs(labels) do
+    l:put(item[1], item[2], item[2] ~= "leaf")
   end
   return l
 end
@@ -1698,9 +1807,15 @@ local function note(n, room)
   if n.unavailable then
     return n.prunable and "Missing" or "Unavailable", "rose"
   end
-  if n.kind == "repo" and room >= 38 and (n.waiting > 0 or n.running > 0) then
-    local state = n.waiting > 0 and n.waiting .. " waiting" or n.running .. " working"
-    return count(#n.children, "tree") .. " · " .. state, n.waiting > 0 and "sun" or "leaf"
+  if n.kind == "repo" and room >= 38 then
+    local prefix = count(#n.children, "tree") .. " · "
+    if n.waiting > 0 then
+      return prefix .. n.waiting .. " waiting", "sun"
+    elseif n.completed > 0 then
+      return prefix .. n.completed .. " done", "sky"
+    elseif n.running > 0 then
+      return prefix .. n.running .. " working", "leaf"
+    end
   end
   if n.waiting > 0 then
     if room < 30 then
@@ -1714,6 +1829,12 @@ local function note(n, room)
       return "● " .. Model.summary(n), "sun"
     end
     return n.state == "error" and "● Failed" or "● Needs input", tone(n)
+  end
+  if n.completed > 0 then
+    if n.kind == "repo" or n.panes > 1 then
+      return n.completed .. " done", "sky"
+    end
+    return "● Done", "sky"
   end
   if n.running > 0 then
     if room < 30 then
@@ -1770,7 +1891,7 @@ local function row(nav, n, width, selected, plain, create)
   if plus then
     extra = extra + 4
   end
-  if l.left < extra + 8 and n.waiting == 0 and n.running == 0 then
+  if l.left < extra + 8 and n.waiting == 0 and n.running == 0 and n.completed == 0 then
     badge = ""
     extra = Text.width(mark) + 2
   end
@@ -1778,6 +1899,9 @@ local function row(nav, n, width, selected, plain, create)
   local label = n.program or n.name
   if n.kind == "tab" and n.parent.multi then
     label = n.session .. " / " .. n.name
+  end
+  if n.target and n.target.assignment and (n.kind == "pane" or (n.kind == "tab" and n.panes == 1)) then
+    label = "↗ " .. label
   end
   l:put(label, color, selected or n.kind == "repo", l.left - extra):put(mark, "leaf", true)
   local button
@@ -1817,6 +1941,11 @@ local function inspector(app, n, width, height)
       rest = rest:sub(#head + 1)
     end
   end
+  local function assignment(p)
+    if p.assignment then
+      wrap("↗ Assigned · Terminal " .. Text.short(p.dir), "iris", 2)
+    end
+  end
   local repo = Model.repo(n)
   local t = Model.tree(n)
   if height >= 12 then
@@ -1827,6 +1956,7 @@ local function inspector(app, n, width, height)
     local p = n.target
     if p then
       add():put(Model.status(p), tone(p), true):put("  " .. (p.program or p.name), "soft")
+      assignment(p)
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - 4)))
       end
@@ -1877,6 +2007,7 @@ local function inspector(app, n, width, height)
       section("REX", count(#t.children, "tab") .. "  ·  " .. count(t.panes, "pane"))
       add():put(p.session, "ink", true):put("  /  ", "muted"):put(p.window, "soft")
       add():put("● ", tone(p)):put(Model.status(p), tone(p), true):put("   " .. (p.program or p.name), "soft")
+      assignment(p)
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - #out)))
       end
@@ -1957,9 +2088,18 @@ local function hint(app, width)
     local action = n and n.kind == "repo" and (app.nav.open[n.id] and "Fold" or "Expand")
       or (n and n.target and "Resume" or "Open")
     key("↵", action)
+    if app.nav.completed > 0 then
+      if app.nav.waiting > 0 then
+        key("!", "Waiting")
+      end
+      key("d", "Done")
+      if Model.reviewable(n) then
+        key("D", "Dismiss")
+      end
+    end
     key("/", "Find")
     key("i", app.details and "Tree" or "Info")
-    if app.nav.waiting > 0 then
+    if app.nav.waiting > 0 and app.nav.completed == 0 then
       key("!", "Waiting")
     end
     if app.opts.create ~= false then
@@ -2011,8 +2151,12 @@ local function sheet(app, w, h)
     add("s", "Use a session")
     add("i", "Toggle details")
     add("!   Tab", "Next waiting pane")
+    if app.opts.completions then
+      add("d", "Preview next Done")
+      add("D", "Dismiss this result")
+    end
     if app.demo then
-      add("]   [", "Jump and return")
+      add("]  m  [", "Waiting, Done, back")
     end
     add("/", "Search all groups")
     add("Esc", "Clear or cancel")
@@ -2171,10 +2315,12 @@ function M.frame(app, width, height)
     end
     if not app.details and p and p.needs_input and width < 44 then
       info:put(Model.status(p), "sun", true):put("  " .. (p.program or p.name), "soft")
-    elseif not wide and not app.details and p and p.waiting > 0 and p.detail and p.detail ~= "" then
-      -- Surface the question while moving through the narrow sidebar.
+    elseif not wide and not app.details and p and (p.waiting > 0 or p.completion) and p.detail and p.detail ~= "" then
+      -- Surface the question or result while moving through the narrow sidebar.
       -- The full path, checkout and program remain available with i.
       info:put(p.detail, tone(p), true, info.left - 1)
+    elseif not wide and not app.details and p and p.assignment and t then
+      info:put("↗ Assigned · Terminal ", "iris"):put(Text.short(p.dir), "soft")
     else
       info:put(place, "soft", false, info.left - Text.width(index) - 1):right(index, "muted")
     end
@@ -2192,6 +2338,7 @@ os.getenv = function()
 end
 local App = require("worktrees.app")
 local View = require("worktrees.view")
+local Model = require("worktrees.model")
 local app = App.new({ demo = true })
 
 local function html(s)
@@ -2220,6 +2367,8 @@ function render(_, key, value, y, w, h)
     .. tostring(app.details or false)
     .. '" data-local="'
     .. tostring(View.offer_local(app, n))
+    .. '" data-review="'
+    .. tostring(Model.reviewable(n) ~= nil)
     .. '" data-return="'
     .. tostring(app.nav.route ~= nil)
     .. '">'
@@ -2246,12 +2395,15 @@ let mode="",cw,lh,cols,rows;
 const keys={ArrowUp:"up",ArrowDown:"down",ArrowLeft:"left",ArrowRight:"right",PageUp:"pgup",PageDown:"pgdown",Home:"home",End:"end",Enter:"enter",Escape:"esc",Backspace:"back"};
 function draw(k="",v="",y=0){
   screenEl.innerHTML=run(k,v,y,cols,rows);
-  const {mode:current,details,local:stay}=screenEl.firstElementChild.dataset;
+  const {mode:current,details,local:stay,review}=screenEl.firstElementChild.dataset;
   byId("back").disabled=screenEl.firstElementChild.dataset.return!=="true";
   function updateControls(){
     const toggle=byId("details"),here=byId("here");
     if(toggle)toggle.textContent=details==="true"?"Show tree":"Details";
     if(here)here.hidden=stay!=="true";
+    const dismiss=byId("dismiss");
+    if(dismiss)dismiss.hidden=review!=="true";
+    if(current==="browse")byId("tip").textContent=review==="true"?"Open to switch panes, or dismiss this result from here.":"Try Next agent, Next result, then Return to the editor.";
   }
   updateControls();
   if(mode===current && k!=="reset")return;
@@ -2262,11 +2414,11 @@ function draw(k="",v="",y=0){
   const actions=byId("actions");actions.replaceChildren();
   function action(label,key,id){const button=document.createElement("button");if(id)button.id=id;button.textContent=label;button.onclick=()=>{send(key);button.blur()};actions.append(button)}
   if(mode==="confirm"){action("Change destination","Tab");action("Create in demo","y");action("Cancel","Escape")}
-  else if(mode==="browse"){action("Fold / unfold"," ");action("Details","i","details");action("Use this session","t","here");action("Open","Enter")}
+  else if(mode==="browse"){action("Fold / unfold"," ");action("Details","i","details");action("Use this session","t","here");action("Dismiss","D","dismiss");action("Open","Enter")}
   else if(mode==="help"){action("Back","Escape")}
   else {action(mode==="new"?"Review":"Open","Enter");action("Cancel","Escape")}
   updateControls();
-  byId("tip").textContent=({new:"Start a branch from the selected checkout. No files will be written.",confirm:"Review the branch name and destination before creating it.",help:"In the demo, ] jumps to an agent and [ returns to the starting pane.",search:"Search includes folded groups and their panes."})[mode]||"Try Next agent twice, then Return to the editor. Changes stay in the demo.";
+  if(mode!=="browse")byId("tip").textContent=({new:"Start a branch from the selected checkout. No files will be written.",confirm:"Review the branch name and destination before creating it.",help:"In the demo, ] jumps to a waiting agent, m opens a result and [ returns to the starting pane.",search:"Search includes folded groups and their panes."})[mode]||"Changes stay in the demo.";
 }
 function size(){
   const rect=byId("measure").getBoundingClientRect();cw=rect.width/10;lh=rect.height;
@@ -2276,7 +2428,8 @@ function size(){
 }
 function send(k){if(k==="Tab")draw("tab");else if(keys[k])draw(keys[k]);else if(k.length===1)draw("text",k)}
 window.addEventListener("keydown",e=>{
-  if(e.metaKey&&e.ctrlKey&&mode==="browse"&&["n","b"].includes(e.key.toLowerCase())){e.preventDefault();send(e.key.toLowerCase()==="n"?"]":"[");return}
+  const jump={n:"]",m:"m",b:"["}[e.key.toLowerCase()];
+  if(e.metaKey&&e.ctrlKey&&mode==="browse"&&jump){e.preventDefault();send(jump);return}
   if(e.metaKey||e.altKey||e.ctrlKey||e.isComposing)return;
   if(e.target===edit && !["Escape","Enter","ArrowUp","ArrowDown"].includes(e.key))return;
   if(e.key==="Tab" && mode==="confirm" && e.target.tagName!=="BUTTON" && !e.shiftKey){e.preventDefault();send("Tab");return}

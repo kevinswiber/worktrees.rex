@@ -80,6 +80,7 @@ local function item(tree, owner, p, explicit)
       session_id = p.session_id,
       window_id = p.window_id,
       focused = p.focused,
+      assignment = p.assignment,
       explicit = explicit,
     },
   }
@@ -94,6 +95,55 @@ local function ask(prompt)
     error(Text.clean(detail or reason or "Worktree picker unavailable"), 0)
   end
   return choice
+end
+
+-- This changes grouping for one running program. No terminal input, tab
+-- creation or focus change is needed, even for a different repository.
+function M.assignment(nav, program, allow_path)
+  local items, choices = {}, {}
+  items[1] = {
+    id = "follow",
+    icon = "terminal",
+    title = "Follow terminal directory",
+    subtitle = Text.short(program.dir),
+    detail = not program.assignment and "Current" or nil,
+  }
+  for _, repo in ipairs(nav.repos) do
+    for _, tree in ipairs(repo.children) do
+      if not tree.unavailable then
+        local id = "tree-" .. #items
+        items[#items + 1] = {
+          id = id,
+          icon = "branch",
+          title = Text.clean(repo.name .. " / " .. tree.name),
+          subtitle = Text.short(tree.path),
+          detail = program.assignment and program.assignment.path == tree.path and "Assigned" or nil,
+        }
+        choices[id] = tree
+      end
+    end
+  end
+  assert(#items <= 2000, "Too many worktrees. Narrow the configured repositories.")
+  local choice = ask({
+    title = "Assign " .. Text.clean(program.name) .. " to Worktree",
+    placeholder = allow_path and "Choose a checkout or enter its path" or "Choose a checkout",
+    allow_other = allow_path,
+    items = items,
+  })
+  if choice == nil then
+    return
+  elseif choice == "follow" then
+    return false
+  elseif allow_path and type(choice) == "table" and type(choice.text) == "string" then
+    local path, why = Git.root(choice.text)
+    assert(path, Text.clean(why or "Use an absolute checkout path or ~/…"))
+    local repo, problem = Git.list(path)
+    assert(repo, Text.clean(problem or "Cannot list worktrees"))
+    local tree = assert(Git.find(repo, path), "Choose a registered checkout.")
+    tree.parent = repo
+    return tree
+  end
+  return assert(choices[choice], "Unknown checkout. Choose again.")
 end
 
 local function resume(tree, owner)

@@ -31,18 +31,29 @@ local function header(app, width)
   if app.demo then
     l:put("   DEMO", "iris", true)
   end
-  local wait = nav.waiting > 0 and ("● " .. nav.waiting .. " waiting") or ""
-  local active = nav.running > 0 and ("● " .. nav.running .. " working") or ""
-  local gap = active ~= "" and wait ~= "" and "   " or ""
+  -- Keep requests for input visible first as the sidebar gets narrower.
+  local labels, used = {}, 0
+  local function add(value, name, color)
+    if value == 0 then
+      return
+    end
+    local text = (#labels > 0 and "   " or "") .. "● " .. value .. " " .. name
+    local size = Text.width(text)
+    if used + size + 2 <= l.left then
+      labels[#labels + 1] = { text, color }
+      used = used + size
+    end
+  end
+  add(nav.waiting, "waiting", "sun")
+  add(nav.completed, "done", "sky")
+  add(nav.running, "working", "leaf")
   local total = "   " .. count(#nav.repos, "repo") .. "  /  " .. count(nav.total, "worktree")
-  if l.left > Text.width(total .. wait .. gap .. active) + 4 then
+  if l.left > Text.width(total) + used + 4 then
     l:put(total, "soft")
   end
-  if l.left < Text.width(active .. wait .. gap) + 2 then
-    active, gap = "", ""
-  end
-  if l.left >= Text.width(wait .. gap .. active) + 2 then
-    l:space(l.left - Text.width(wait .. gap .. active) - 2):put(wait, "sun", true):put(gap):put(active, "leaf")
+  l:space(l.left - used - 2)
+  for _, item in ipairs(labels) do
+    l:put(item[1], item[2], item[2] ~= "leaf")
   end
   return l
 end
@@ -51,9 +62,15 @@ local function note(n, room)
   if n.unavailable then
     return n.prunable and "Missing" or "Unavailable", "rose"
   end
-  if n.kind == "repo" and room >= 38 and (n.waiting > 0 or n.running > 0) then
-    local state = n.waiting > 0 and n.waiting .. " waiting" or n.running .. " working"
-    return count(#n.children, "tree") .. " · " .. state, n.waiting > 0 and "sun" or "leaf"
+  if n.kind == "repo" and room >= 38 then
+    local prefix = count(#n.children, "tree") .. " · "
+    if n.waiting > 0 then
+      return prefix .. n.waiting .. " waiting", "sun"
+    elseif n.completed > 0 then
+      return prefix .. n.completed .. " done", "sky"
+    elseif n.running > 0 then
+      return prefix .. n.running .. " working", "leaf"
+    end
   end
   if n.waiting > 0 then
     if room < 30 then
@@ -67,6 +84,12 @@ local function note(n, room)
       return "● " .. Model.summary(n), "sun"
     end
     return n.state == "error" and "● Failed" or "● Needs input", tone(n)
+  end
+  if n.completed > 0 then
+    if n.kind == "repo" or n.panes > 1 then
+      return n.completed .. " done", "sky"
+    end
+    return "● Done", "sky"
   end
   if n.running > 0 then
     if room < 30 then
@@ -123,7 +146,7 @@ local function row(nav, n, width, selected, plain, create)
   if plus then
     extra = extra + 4
   end
-  if l.left < extra + 8 and n.waiting == 0 and n.running == 0 then
+  if l.left < extra + 8 and n.waiting == 0 and n.running == 0 and n.completed == 0 then
     badge = ""
     extra = Text.width(mark) + 2
   end
@@ -131,6 +154,9 @@ local function row(nav, n, width, selected, plain, create)
   local label = n.program or n.name
   if n.kind == "tab" and n.parent.multi then
     label = n.session .. " / " .. n.name
+  end
+  if n.target and n.target.assignment and (n.kind == "pane" or (n.kind == "tab" and n.panes == 1)) then
+    label = "↗ " .. label
   end
   l:put(label, color, selected or n.kind == "repo", l.left - extra):put(mark, "leaf", true)
   local button
@@ -170,6 +196,11 @@ local function inspector(app, n, width, height)
       rest = rest:sub(#head + 1)
     end
   end
+  local function assignment(p)
+    if p.assignment then
+      wrap("↗ Assigned · Terminal " .. Text.short(p.dir), "iris", 2)
+    end
+  end
   local repo = Model.repo(n)
   local t = Model.tree(n)
   if height >= 12 then
@@ -180,6 +211,7 @@ local function inspector(app, n, width, height)
     local p = n.target
     if p then
       add():put(Model.status(p), tone(p), true):put("  " .. (p.program or p.name), "soft")
+      assignment(p)
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - 4)))
       end
@@ -230,6 +262,7 @@ local function inspector(app, n, width, height)
       section("REX", count(#t.children, "tab") .. "  ·  " .. count(t.panes, "pane"))
       add():put(p.session, "ink", true):put("  /  ", "muted"):put(p.window, "soft")
       add():put("● ", tone(p)):put(Model.status(p), tone(p), true):put("   " .. (p.program or p.name), "soft")
+      assignment(p)
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - #out)))
       end
@@ -310,9 +343,18 @@ local function hint(app, width)
     local action = n and n.kind == "repo" and (app.nav.open[n.id] and "Fold" or "Expand")
       or (n and n.target and "Resume" or "Open")
     key("↵", action)
+    if app.nav.completed > 0 then
+      if app.nav.waiting > 0 then
+        key("!", "Waiting")
+      end
+      key("d", "Done")
+      if Model.reviewable(n) then
+        key("D", "Dismiss")
+      end
+    end
     key("/", "Find")
     key("i", app.details and "Tree" or "Info")
-    if app.nav.waiting > 0 then
+    if app.nav.waiting > 0 and app.nav.completed == 0 then
       key("!", "Waiting")
     end
     if app.opts.create ~= false then
@@ -364,8 +406,12 @@ local function sheet(app, w, h)
     add("s", "Use a session")
     add("i", "Toggle details")
     add("!   Tab", "Next waiting pane")
+    if app.opts.completions then
+      add("d", "Preview next Done")
+      add("D", "Dismiss this result")
+    end
     if app.demo then
-      add("]   [", "Jump and return")
+      add("]  m  [", "Waiting, Done, back")
     end
     add("/", "Search all groups")
     add("Esc", "Clear or cancel")
@@ -524,10 +570,12 @@ function M.frame(app, width, height)
     end
     if not app.details and p and p.needs_input and width < 44 then
       info:put(Model.status(p), "sun", true):put("  " .. (p.program or p.name), "soft")
-    elseif not wide and not app.details and p and p.waiting > 0 and p.detail and p.detail ~= "" then
-      -- Surface the question while moving through the narrow sidebar.
+    elseif not wide and not app.details and p and (p.waiting > 0 or p.completion) and p.detail and p.detail ~= "" then
+      -- Surface the question or result while moving through the narrow sidebar.
       -- The full path, checkout and program remain available with i.
       info:put(p.detail, tone(p), true, info.left - 1)
+    elseif not wide and not app.details and p and p.assignment and t then
+      info:put("↗ Assigned · Terminal ", "iris"):put(Text.short(p.dir), "soft")
     else
       info:put(place, "soft", false, info.left - Text.width(index) - 1):right(index, "muted")
     end
