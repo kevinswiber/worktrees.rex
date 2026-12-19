@@ -38,6 +38,10 @@ For just this command, use the following local spec with [Clutch](https://github
 
 The tree is still available for comparison. Fold a repo down to one row or expand it into checkouts, tabs and split panes. Waiting agents show up even when their checkout is folded.
 
+**Browse Worktrees** opens one floating browser per tab. Run it again to bring the same pane to the front and give it keyboard focus, even if you minimized it. Your search and selection stay in place. Close it with `q` to start a fresh browser next time.
+
+The browser uses your terminal’s foreground, background and ANSI palette. The highlighted row swaps the foreground and background. With `NO_COLOR` set in the viewer’s environment, `▎>` marks the selection in plain text. The offline tree preview uses sample colors matched to your browser’s light or dark appearance.
+
 [Open the offline preview](docs/preview.html) and try **Next agent** twice, then **Return**. You start in an editor, visit two questions in different checkouts, and land back in that editor with one action. The preview uses the plugin’s Lua tree, navigation and layout code against sample data. Everything stays in memory.
 
 [![The worktree tree and inspector with two waiting agents and an editor in a split tab](docs/preview.png)](docs/preview.html)
@@ -48,10 +52,12 @@ With the full setup, **Worktrees…** stays in the palette without a key. These 
 
 | Example key | Palette action | What it does |
 | --- | --- | --- |
-| `⌃⌘G` | Browse Worktrees | Open a live tree. Press `!` to reveal a waiting pane and `Enter` to switch to it. |
+| `⌃⌘G` | Browse Worktrees | Open or refocus the tree. Press `!` to reveal a waiting pane and `Enter` to switch to it. |
 | `⌃⌘K` | Quick Switch Worktree… | Find a checkout in the native picker. Resume it or open a session there. |
-| `⌃⌘N` | Next Waiting Agent | Go straight to the next blocked or failed pane, skipping the pane you’re in. |
+| `⌃⌘N` | Next Waiting Agent | Go to the next pane that needs attention, skipping the pane you’re in. |
 | `⌃⌘B` | Return to Previous Task | Go back to the exact pane you left before the first jump. |
+
+**Working · Needs input** means Codex has a request open and can still make progress. The same pane counts once in each total. Press `!` or `Tab` to find it in the tree, or use **Next Waiting Agent** from another pane. When Codex clears the request, the next refresh removes it from the waiting list.
 
 **Next** walks the full tree in order and wraps. It uses the local Git panes that Rex can identify. No other waiting pane means focus stays where it is. No new tabs, sessions or worktrees are created by Next or Return.
 
@@ -80,7 +86,7 @@ The last three commands use your real local sessions and Git checkouts. In the d
 | `←` `→` or `h` `l` | Fold a group or go up one level, expand it or enter it. |
 | `Space` | Toggle the selected group. You can also click its arrow. |
 | `/` | Find branches, paths, sessions, tabs, programs or status text inside folded groups. `Esc` restores the previous selection. |
-| `!` or `Tab` | Reveal the next blocked or failed pane without changing focus. The narrow tree shows its question above the key hints. |
+| `!` or `Tab` | Reveal the next pane needing input or reporting a failure. Focus stays in the tree. |
 | `i` | Toggle a full-width inspector. Use it to read details in the sidebar. |
 | `Enter` | Resume the selected pane or open an unused checkout in a tab here. On a repository row it toggles the group. A second click on a selected row does the same. |
 | `t` | **Use this session**. When Enter would switch sessions, this option reuses a matching tab in the current session or opens one here. |
@@ -89,7 +95,7 @@ The last three commands use your real local sessions and Git checkouts. In the d
 | `r` | Rescan sessions, worktrees and Git changes. In the demo this restores the sample data. |
 | `?`, `Esc`, `q` | Show keys, cancel or go back, close the browser. |
 
-The `‹` marks the invoking checkout. A single-pane tab stands in for its pane. A split with panes in two checkouts appears under both, with only the relevant panes in each. Session labels appear on tabs when several sessions use the same checkout. The inspector shows which pane Enter will choose. A blocked pane takes priority, followed by a failed pane and then existing focus.
+The `‹` marks the invoking checkout. A single-pane tab stands in for its pane. A split with panes in two checkouts appears under both, with only the relevant panes in each. Session labels appear on tabs when several sessions use the same checkout. The inspector shows which pane Enter will choose. The tree prioritizes blocked panes, then failures, then running panes that need input. Otherwise it preserves existing focus.
 
 Crossing sessions from the floating tree needs the initiating app and its Remote Control permission. If the switch fails, use `t` to stay here or use the native Quick Switch action. An already created checkout or session stays available. Quick Switch, Next and Return use Rex’s action queue on the invoking client and require no remote-control request.
 
@@ -162,7 +168,8 @@ Every pane starts in the chosen checkout. A pane without a command uses the norm
 - A local Rex Unix socket and Git with `worktree list --porcelain -z` are required. This prototype targets macOS. A remote action is declined and blocks identified as remote are skipped.
 - Discovery asks Rex for terminal process directories and Git for the checkout root and registered worktrees. No directory crawl, label parsing or terminal content scraping is involved. A missing process directory is counted separately. This can happen during shell startup and may hide a matching tab until you refresh.
 - **Worktrees…** skips activity checks, retries missing process directories once and rechecks focus and checkout identity after selection. It keeps only the last successful creation IDs per checkout in the running config to distinguish quick reopens from retries. Placement depends on live terminal directories. A shell that changes directories can change which project its tab represents.
-- Rex program status reports (OSC 7501) supply activity in the original tree. A pane counts once even when it reports several tasks. Programs that send no reports have no inferred activity.
+- Rex program status reports (OSC 7501) supply activity in the tree. A blocked or failed pane counts once even when it reports several tasks.
+- For a working Codex pane, Worktrees also recognizes both frames of the `Action Required` terminal title. The title and status must belong to the foreground Codex process. Worktrees reads no terminal output and saves no title. If the title is disabled or ownership is unavailable, only the reported status applies. See [decision 9](docs/decisions.md#9-recognize-input-requests-while-codex-works--accepted).
 - While browsing or searching, the viewer checks for changes to panes, directories and program status about every two seconds. It reuses the Git inventory for unchanged directories for about 14 seconds. Press `r` for an immediate refresh. Updates pause during branch review.
 - Live updates keep the selected row by ID. When the row disappears or its destination changes, check the new highlight and press Enter again. Opening a destination rechecks its identity, checkout and source view. A session rename alone does not disturb a match.
 - A short-lived `rex do` worker reads session metadata on its own connection. This keeps the app’s event subscriptions intact. The plugin does no discovery during config load. It uses Clutch’s CLI lookup when available and knows the standalone Rex Server bundle paths on Mac. No native helper, shell hook or background service is required.
@@ -177,9 +184,12 @@ luajit tests/picker_spec.lua
 env PICKER_CAPTURE=output/picker/story.json python3 tests/picker.py
 python3 tools/build_picker.py
 python3 tests/integration.py
+python3 tests/browser.py
+python3 tests/attention.py
 python3 tests/navigation.py
 # Optional checks through a nearby Clutch checkout
 env CLUTCH=../clutch.rex python3 tests/integration.py
+env CLUTCH=../clutch.rex python3 tests/browser.py
 env CLUTCH=../clutch.rex python3 tests/picker.py
 env CLUTCH=../clutch.rex python3 tests/navigation.py
 stylua --check lua bin/*.lua tests/*.lua tools/preview.lua
@@ -187,7 +197,7 @@ luacheck lua bin/*.lua tests/*.lua tools/preview.lua
 shellcheck bin/terminal bin/worktrees
 ```
 
-The Lua specs also run on Lua 5.4. The Python tests create a temporary home, config, private Rex server, PTYs and Git clone. They clone the current repository’s committed files by default and remove the remotes. Set `SEED_REPO` to another local Git repo or `TEST_REX` to an alternate CLI. The integration suite exercises Rex focus, worktree creation and the queued app action. The navigation suite uses 12 checkouts and two sessions, a CLI outside PATH, real program reports, live moves, private view storage and exact return across sessions on one connection. Native keyboard dispatch and app rendering require a separate interactive check.
+The Lua specs also run on Lua 5.4. The Python tests create a temporary home, config, private Rex server, PTYs and Git clone. They clone the current repository’s committed files by default and remove the remotes. Set `SEED_REPO` to another local Git repo or `TEST_REX` to an alternate CLI. The integration suite exercises Rex focus, worktree creation and the queued app action. The browser test exercises repeated opens, stacking, minimize, splits and a simulated palette focus change. The attention test uses `cc` to build a temporary program that emits Codex’s title and status sequences without starting an agent. The navigation suite uses 12 checkouts and two sessions, a CLI outside PATH, real program reports, live moves, private view storage and exact return across sessions on one connection. Native keyboard dispatch and app rendering require a separate interactive check.
 
 The picker test labels its two scratch clones `clutch.rex` and `session-names.rex`. Only `rex.ui.pick` is scripted. It verifies both destinations for a single checkout, duplicate tab labels across sessions, cancellation and target changes while the menu is open. With `PICKER_CAPTURE`, the test needs Neovim and saves the prompts and terminal captures for `tools/build_picker.py`. The native UI path without a connected app is also exercised in `tests/integration.py`.
 

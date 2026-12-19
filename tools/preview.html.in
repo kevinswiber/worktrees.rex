@@ -31,12 +31,19 @@ button:disabled{opacity:.46;cursor:default;background:#17212b;color:inherit;bord
 kbd{font:12px/1.2 var(--mono);color:#a3b1c1}
 #frame{border-radius:12px;box-shadow:0 25px 55px #0205084d;border:1px solid #334050;overflow:hidden;background:#10151d}
 #screen,#measure{font:clamp(12px,1.2vw,15px)/1.62 var(--mono);font-variant-ligatures:none;white-space:pre;letter-spacing:0}
-#screen{overflow:hidden;outline:none;user-select:none;touch-action:manipulation}
+/* Example terminal palettes. In Rex the client supplies these colors. */
+#screen{overflow:hidden;outline:none;user-select:none;touch-action:manipulation;--fg:#e2ebf3;--bg:#10151d;--subtle:#99acbd;--red:#ff928f;--green:#81e6bc;--yellow:#ffca79;--magenta:#c5b6ff;--cyan:#86c8fa;color:var(--fg);background:var(--bg)}
+@media(prefers-color-scheme:light){
+  #screen{--fg:#22314a;--bg:#faf7f1;--subtle:#596878;--red:#a02332;--green:#087451;--yellow:#855504;--magenta:#7046a5;--cyan:#076986}
+}
+.sgr2{color:var(--subtle)}.sgr7{color:var(--bg);background:var(--fg)}
+.sgr31{color:var(--red)}.sgr32{color:var(--green)}.sgr33{color:var(--yellow)}.sgr35{color:var(--magenta)}.sgr36{color:var(--cyan)}
+.bold{font-weight:700}
 #measure{visibility:hidden;position:fixed;pointer-events:none}
 .line{height:1.62em}
 .line span{display:inline-block;vertical-align:top;height:100%}
 [data-hit]{cursor:pointer}
-[data-hit]:hover span{filter:brightness(1.18)}
+[data-hit]:hover span:not(.sgr7){background:color-mix(in srgb,var(--fg) 7%,var(--bg))}
 .foot{color:var(--muted);margin-top:15px;font-size:14px;padding:0 2px}
 .foot p{margin:0}
 #edit{width:100%;margin:12px auto 0;font:16px var(--mono);color:#fff;background:#141e29;border:1px solid #4c6b61;border-radius:6px;padding:11px}

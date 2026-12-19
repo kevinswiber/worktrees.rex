@@ -18,19 +18,31 @@ function M.report(records)
   if not records then
     return "unknown"
   end
-  local state, detail, program, progress = "open", nil, nil, nil
+  local state, detail, program, progress, owner = "open"
   for _, r in ipairs(records) do
     local status = rank[r.state] and r.state or "idle"
     if rank[status] > rank[state] then
       state, detail = status, r.msg or r.title or r.kind
-      program, progress = r.effective_app or r.app, r.progress
+      program, progress, owner = r.effective_app or r.app, r.progress, r.owner
     end
   end
-  return state, detail, program, progress
+  return state, detail, program, progress, owner
+end
+
+-- Attention and progress can overlap. Keep the program's reported state.
+function M.needs_attention(p)
+  return p.state == "blocked" or p.state == "error" or (p.state == "working" and p.needs_input == true)
+end
+
+function M.summary(n)
+  if n.state == "working" and (n.target or n).needs_input then
+    return M.label.working .. " · " .. M.label.blocked
+  end
+  return M.label[n.state]
 end
 
 function M.status(p)
-  local label = M.label[p.state]
+  local label = M.summary(p)
   if p.progress and p.progress >= 0 and p.progress <= 100 and (p.state == "working" or p.state == "blocked") then
     return label .. "  " .. p.progress .. "%"
   end
@@ -74,7 +86,7 @@ local function aggregate(n, parent, index, nav)
     n.target = n
     n.state = n.state or "open"
     n.panes = 1
-    n.waiting = (n.state == "blocked" or n.state == "error") and 1 or 0
+    n.waiting = M.needs_attention(n) and 1 or 0
     n.running = n.state == "working" and 1 or 0
     return
   end
@@ -91,7 +103,8 @@ local function aggregate(n, parent, index, nav)
     if rank[child.state] > rank[n.state] then
       n.state = child.state
     end
-    -- Prefer a blocked pane, then preserve the user's existing focus.
+    -- Within a group, consider blocked panes, errors and working panes
+    -- with a request in that order. Otherwise preserve existing focus.
     local p = child.target
     if p then
       local score = (p.waiting > 0 and rank[p.state] * 10 or 0)
@@ -132,7 +145,7 @@ local function matches(n, query)
     .. " "
     .. (n.detail or "")
     .. " "
-    .. M.label[n.state]
+    .. M.summary(n)
     .. " "
     .. (n.program or "")
   return text:lower():find(query, 1, true) ~= nil

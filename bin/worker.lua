@@ -4,6 +4,9 @@ package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.pa
 local Worker = require("worktrees.worker")
 local input = rex.args
 local ok, result, err = pcall(Worker.run, input.task, input.opts)
+if input.task == "refocus" then
+  return
+end
 if not ok then
   err, result = tostring(result), nil
 end

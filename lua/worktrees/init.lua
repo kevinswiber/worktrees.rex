@@ -122,7 +122,7 @@ local function jump(config, ctx, args)
         if not tree.unavailable then
           local detail = "Open session"
           if tree.target then
-            detail = tree.target.session .. " · " .. Model.label[tree.state]
+            detail = tree.target.session .. " · " .. Model.summary(tree)
           end
           local key = "tree-" .. (#items + 1)
           choices[key] = tree
@@ -217,12 +217,16 @@ local function navigation(config)
   end
 end
 
-function M.open(config, ctx)
-  local opts = context(config, ctx)
+local function create_browser(config, ctx, opts, revision)
   local encoded = assert(rex.json.encode(opts))
   local bin, path, socket = opts.bin, opts.root, opts.socket
   local command = {
-    "/bin/sh",
+    -- The new terminal supplies its own REX_BLOCK. Keep the viewer argv
+    -- separate from the fixed shell text, including paths containing spaces.
+    "/bin/bash",
+    "-c",
+    'exec -a "worktrees.rex:${REX_BLOCK:?}" /bin/sh "$@"',
+    "worktrees.rex",
     path .. "/bin/terminal",
     bin,
     "--autostart=false",
@@ -245,6 +249,7 @@ function M.open(config, ctx)
   end
   Host.check_source(opts)
   local layer, err = rex.call("session.new_layer", {
+    idempotency_key = "worktrees.browse." .. opts.window_id .. "." .. revision,
     session_id = ctx.session_id,
     window_id = opts.window_id,
     focus = true,
@@ -258,7 +263,24 @@ function M.open(config, ctx)
   if not layer then
     error(err or "Could not open Worktrees.", 0)
   end
-  return { layer_id = layer.layer_id, block_id = layer.block_ids[1] }
+  return { layer_id = layer.layer_id, block_id = layer.block_ids[1] }, layer.revision
+end
+
+-- The first process visible in a brand-new terminal can still be Rex's
+-- launcher. Remember just the last creation to bridge that brief interval.
+local last_browser
+function M.open(config, ctx)
+  local opts = context(config, ctx)
+  local target, revision = Host.resume_browser(opts, last_browser)
+  local created = target == nil
+  if created then
+    target, revision = create_browser(config, ctx, opts, revision)
+    last_browser = target
+  end
+  if ctx.origin == "palette" and opts.origin ~= target.block_id then
+    Worker.after_palette(opts, target, revision, created)
+  end
+  return target
 end
 
 function M.setup(opts)
@@ -307,7 +329,7 @@ function M.setup(opts)
     name = "worktrees_next",
     title = "Next Waiting Agent",
     category = "Worktrees",
-    description = "Focus the next blocked or failed pane in another part of the tree.",
+    description = "Focus the next pane that needs input or reports a failure.",
     keywords = "jump agent question waiting error worktree",
     run = function(ctx)
       return switch("next", ctx)

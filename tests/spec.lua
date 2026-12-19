@@ -19,6 +19,15 @@ local function frame(a, w, h)
     local plain = row:string(true)
     eq(Text.width(plain), w)
     eq(Text.clean(plain), plain)
+    local styled = row:string(false)
+    local visible = styled:gsub("\27%[([%d;]+)m", function(codes)
+      for code in codes:gmatch("%d+") do
+        -- Reset, bold, dim, reverse and ANSI foreground accents only.
+        assert(code:match("^[0127]$") or code:match("^3[1-6]$"), "Unexpected SGR " .. code)
+      end
+      return ""
+    end)
+    eq(visible, plain)
     output[#output + 1] = plain
   end
   return table.concat(output, "\n")
@@ -140,6 +149,67 @@ end
 eq(Git.plan(first, "feat/one-two", true).path, "/tmp/work space.feat-one-two")
 first.head = "000000"
 assert(not Git.plan(first, "feat/unborn", true))
+
+-- An async request keeps its activity and stays reachable through a
+-- folded branch, the narrow sidebar, search, and both waiting-pane keys.
+do
+  local app = App.new({ demo = true })
+  local tree = app.nav
+  local p = tree:waiting_after("outside")
+  p.state, p.needs_input, p.detail = "working", true, nil
+  tree:recount()
+  eq(tree.waiting, 2)
+  eq(tree.running, 3)
+  eq(Model.tree(p).target, p)
+  tree.open = {}
+  tree:rebuild()
+  eq(tree:waiting_after("outside"), p)
+  key(app, "!")
+  eq(tree:selected().target.name, "Claude")
+  app:handle("tab")
+  eq(tree:selected().target, p)
+  for _, width in ipairs({ 30, 46, 88, 110 }) do
+    assert(frame(app, width, 18):find("Working · Needs input", 1, true))
+  end
+  tree:search("needs input")
+  assert(tree:selected().target == p)
+  p.needs_input = nil
+  tree:recount()
+  eq(tree.waiting, 1)
+  eq(tree.running, 3)
+  eq(Model.tree(p).target, tree.current)
+end
+
+-- Selection reverses the terminal's own defaults. On wide screens the
+-- inspector starts on the same line and must not inherit that reversal.
+local function check_style(width)
+  local app = App.new({ demo = true })
+  app.plain = false
+  local rows = View.frame(app, width, 18)
+  local idx = app.nav.cursor - app.nav.top + 2
+  local selected = rows[idx]
+  local reversed, cells = false, 0
+  for codes, segment in selected:string(false):gmatch("\27%[([%d;]+)m([^\27]*)") do
+    for num in codes:gmatch("%d+") do
+      if num == "0" then
+        reversed = false
+      elseif num == "7" then
+        reversed = true
+      end
+    end
+    if reversed then
+      cells = cells + Text.width(segment)
+    end
+  end
+  eq(cells, app.hit[idx].width)
+  eq(reversed, false)
+  assert(rows[1]:string(false):find("33m● 2 waiting", 1, true))
+  app.plain = true
+  local monochrome = frame(app, width, 18)
+  assert(monochrome:find("▎>", 1, true) and not monochrome:find("\27", 1, true))
+end
+check_style(46)
+check_style(110)
 
 local a = App.new({ demo = true })
 nav = a.nav

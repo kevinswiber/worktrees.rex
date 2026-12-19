@@ -29,7 +29,7 @@ end
 local function run()
   if not opts.demo then
     opts.viewer = assert(block)
-    Host.check_source(opts)
+    Host.check_viewer(opts)
   else
     opts.session_id = rex.session_id
   end

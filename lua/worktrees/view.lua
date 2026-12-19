@@ -2,7 +2,7 @@ local Model = require("worktrees.model")
 local Screen = require("worktrees.screen")
 local Text = require("worktrees.text")
 local M = {}
-local tone = {
+local colors = {
   blocked = "sun",
   error = "rose",
   working = "leaf",
@@ -14,13 +14,20 @@ local tone = {
 }
 local indent = { repo = 0, tree = 1, tab = 2, pane = 3 }
 
+local function tone(n)
+  if n.state == "working" and n.waiting > 0 then
+    return "sun"
+  end
+  return colors[n.state]
+end
+
 local function count(n, label)
   return n .. " " .. label .. (n == 1 and "" or "s")
 end
 
 local function header(app, width)
   local nav = app.nav
-  local l = Screen.line(width, "cap"):put("  ⑂  ", "leaf", true):put("Worktrees", "paper", true)
+  local l = Screen.line(width):put("  ⑂  ", "leaf", true):put("Worktrees", "paper", true)
   if app.demo then
     l:put("   DEMO", "iris", true)
   end
@@ -50,12 +57,16 @@ local function note(n, room)
   end
   if n.waiting > 0 then
     if room < 30 then
-      return "! " .. n.waiting, tone[n.state]
+      return "! " .. n.waiting, tone(n)
     end
     if n.kind == "repo" then
       return n.waiting .. " waiting", "sun"
     end
-    return n.state == "error" and "● Failed" or "● Needs input", tone[n.state]
+    -- A single-pane tab stands in for its pane in the tree.
+    if n.state == "working" and n.panes == 1 and n.kind ~= "tree" and room >= 34 then
+      return "● " .. Model.summary(n), "sun"
+    end
+    return n.state == "error" and "● Failed" or "● Needs input", tone(n)
   end
   if n.running > 0 then
     if room < 30 then
@@ -88,7 +99,7 @@ local function note(n, room)
 end
 
 local function row(nav, n, width, selected, plain, create)
-  local l = Screen.line(width, selected and "hover" or "rail")
+  local l = Screen.line(width, selected)
   l:put(selected and "▎" or " ", selected and "leaf" or "muted", true)
   if plain and selected then
     l:put(">", "leaf")
@@ -168,7 +179,7 @@ local function inspector(app, n, width, height)
     add():put(repo.name, "iris", true):put(" / ", "muted"):put(t.name, "paper", true)
     local p = n.target
     if p then
-      add():put(Model.status(p), tone[p.state], true):put("  " .. (p.program or p.name), "soft")
+      add():put(Model.status(p), tone(p), true):put("  " .. (p.program or p.name), "soft")
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - 4)))
       end
@@ -218,10 +229,7 @@ local function inspector(app, n, width, height)
       local p = n.target
       section("REX", count(#t.children, "tab") .. "  ·  " .. count(t.panes, "pane"))
       add():put(p.session, "ink", true):put("  /  ", "muted"):put(p.window, "soft")
-      add()
-        :put("● ", tone[p.state])
-        :put(Model.status(p), tone[p.state], true)
-        :put("   " .. (p.program or p.name), "soft")
+      add():put("● ", tone(p)):put(Model.status(p), tone(p), true):put("   " .. (p.program or p.name), "soft")
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - #out)))
       end
@@ -274,7 +282,7 @@ end
 
 local function hint(app, width)
   local n = app.nav:selected()
-  local l = Screen.line(width, "cap"):space(2)
+  local l = Screen.line(width):space(2)
   if app.mode == "search" then
     return l:put("/  ", "leaf", true):put(app.nav.query):put("▏", "leaf")
   end
@@ -478,7 +486,7 @@ function M.frame(app, width, height)
           app.hit[y + 1] = { index = idx, width = rail, arrow = 3 + indent[n.kind] * 2, button = button }
         end
       else
-        l = Screen.line(rail, "rail")
+        l = Screen.line(rail)
         if #nav.rows == 0 and y == 2 then
           l:put(nav.query ~= "" and "   Nothing matched" or "   No Git worktrees found", "ink", true)
         end
@@ -514,10 +522,12 @@ function M.frame(app, width, height)
     if nav.unknown and nav.unknown > 0 and width >= 68 then
       index = nav.unknown .. " without cwd   " .. index
     end
-    if not wide and not app.details and p and p.waiting > 0 and p.detail and p.detail ~= "" then
+    if not app.details and p and p.needs_input and width < 44 then
+      info:put(Model.status(p), "sun", true):put("  " .. (p.program or p.name), "soft")
+    elseif not wide and not app.details and p and p.waiting > 0 and p.detail and p.detail ~= "" then
       -- Surface the question while moving through the narrow sidebar.
       -- The full path, checkout and program remain available with i.
-      info:put(p.detail, tone[p.state], true, info.left - 1)
+      info:put(p.detail, tone(p), true, info.left - 1)
     else
       info:put(place, "soft", false, info.left - Text.width(index) - 1):right(index, "muted")
     end

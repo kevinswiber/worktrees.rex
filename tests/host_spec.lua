@@ -97,7 +97,7 @@ local function call(name, args)
   error("Unexpected call to " .. name)
 end
 local during_pick
-_G.rex = {
+local runtime = {
   call = call,
   action = function(def)
     actions[def.name] = def.run
@@ -119,6 +119,7 @@ _G.rex = {
     end,
   },
 }
+_G.rex = runtime
 function Git.root(dir)
   seen[dir] = true
   if dir == "/project/a" then
@@ -144,6 +145,84 @@ local remote_ok = pcall(action, { server = "remote", block_id = "mine", session_
 assert(not remote_ok and #called == 0 and probes == 0)
 local nav = Host.scan(opts)
 assert(seen["/different"] and nav.waiting == 1 and #nav.repos == 1)
+-- A nonblocking question keeps Codex's OSC 7501 report at "working".
+-- Only read the title of the Codex process responsible for that report.
+do
+  local proc = { name = "codex", pid = 123, cwd = dirs.agent }
+  local owner = { name = "codex", pid = 123 }
+  local working = { state = "working", effective_app = "codex", owner = owner }
+  local status = { records = { working } }
+  local title = { owner = owner }
+  local reads = 0
+  runtime.call = function(method, args)
+    if args.block_id == "agent" then
+      if method == pane .. ".process" then
+        return { foreground = proc }
+      elseif method == pane .. ".program_status" then
+        return status
+      elseif method == pane .. ".title" then
+        reads = reads + 1
+        return title
+      end
+    end
+    return call(method, args)
+  end
+  local function scan()
+    return Host.scan(opts)
+  end
+  for _, text in ipairs({
+    "[ ! ] Action Required | private",
+    "[ . ] Action Required",
+    "● [ . ] Action Required | repo",
+  }) do
+    title.title = text
+    local live = scan()
+    assert(live.waiting == 1 and live.running == 1)
+    local p = assert(live:waiting_after("mine"))
+    assert(p.block_id == "agent" and p.state == "working" and not p.detail and not p.owner)
+    assert(Model.status(p) == "Working · Needs input")
+  end
+  local selected_codex = scan():waiting_after("mine")
+  for _, text in ipairs({ "", "Ask", "work [ ! ] Action Required", "[ ! ] Action Required later", "[ ! ]" }) do
+    title.title = text
+    assert(scan().waiting == 0)
+  end
+  local moved, reason = Host.visit(opts, selected_codex, true)
+  assert(not moved and reason:find("no longer waiting", 1, true) and #focus == 0)
+  title.title = "[ ! ] Action Required | repo"
+  for _, stale in ipairs({ {}, { pid = 122, name = "codex" }, { pid = 123, name = "fish" } }) do
+    title.owner = stale
+    assert(scan().waiting == 0)
+  end
+  title.owner = owner
+  local valid = title
+  title = nil
+  assert(scan().waiting == 0)
+  title = valid
+  reads = 0
+  working.owner = nil
+  assert(scan().waiting == 0)
+  working.owner = owner
+  proc.pid = 124
+  assert(scan().waiting == 0)
+  proc.pid = 123
+  working.effective_app = "other"
+  assert(scan().waiting == 0)
+  working.effective_app = "codex"
+  working.state = "done"
+  assert(scan().waiting == 0)
+  working.state = "working"
+  status.records[2] = { state = "blocked", kind = "question" }
+  local explicit = scan()
+  assert(explicit.waiting == 1 and explicit:waiting_after("mine").detail == "question")
+  status.records[2] = nil
+  opts.picker = true
+  assert(scan().waiting == 0)
+  opts.picker = nil
+  assert(reads == 0)
+  runtime.call = call
+end
+print("PASS  Codex title ownership, both blink phases, stale question and explicit status precedence")
 opts.discover = false
 seen = {}
 nav = Host.scan(opts)
@@ -221,3 +300,33 @@ current.window_id = "renamed"
 assert(not pcall(shortcut, "return", "app1", "rest", "agent"))
 assert(#focus == before and #perform == 2)
 print("PASS  Host isolation, filtered discovery, stale panes, client-specific next, return and picker routing")
+
+-- Simulate a closing palette. Drawing is allowed but selecting a destination
+-- still requires focus. The delayed check must respect newer user decisions.
+current.focused_block_id = "mine"
+current.layers[2] = { kind = "floating", layer_id = "float", blocks = { viewer } }
+views.start.revision = 11
+opts.window_id = current.window_id
+opts.dest = { layer_id = "float", revision = 10 }
+Host.check_viewer(opts)
+assert(not pcall(Host.check_source, opts))
+opts.dest.expires = os.time() + 2
+Host.recover_browser(opts) -- another tab is active
+views.start.active_window_id = current.window_id
+opts.dest.expires = os.time() - 1
+Host.recover_browser(opts) -- expired
+opts.dest.expires = os.time() + 2
+views.start.revision = 13
+Host.recover_browser(opts) -- visited another pane and then came back
+views.start.revision = 11
+viewer.owner = "app2"
+assert(not pcall(Host.check_viewer, opts))
+assert(not pcall(Host.recover_browser, opts))
+viewer.owner = "app1"
+opts.instance = "another server"
+assert(not pcall(Host.recover_browser, opts))
+opts.instance = "stable"
+assert(#focus == before)
+Host.recover_browser(opts)
+assert(#focus == before + 1 and focus[#focus].block_id == "viewer")
+print("PASS  Browser can draw before focus, with stale, expired and foreign focus checks refused")

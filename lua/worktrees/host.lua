@@ -34,13 +34,40 @@ local function terminal(sid, bid, method)
   return rex.call("com.superlogical.terminal." .. method, { session_id = sid, block_id = bid })
 end
 
-local function activity(p)
+local function codex_owner(fg, owner)
+  return fg
+    and fg.name == "codex"
+    and type(fg.pid) == "number"
+    and fg.pid > 0
+    and owner
+    and owner.name == fg.name
+    and owner.pid == fg.pid
+end
+
+-- Codex keeps reporting "working" while it can continue past a question.
+-- Both animation frames mean the same thing. Discard the title itself.
+local function codex_needs_input(p, fg, owner)
+  if p.state ~= "working" or p.program ~= "codex" or not codex_owner(fg, owner) then
+    return false
+  end
+  local t = terminal(p.session_id, p.block_id, "title")
+  if not t or not codex_owner(fg, t.owner) or type(t.title) ~= "string" then
+    return false
+  end
+  local title = t.title:gsub("^● ", "")
+  local suffix = title:match("^%[ [!.] %] Action Required()")
+  return suffix ~= nil and (suffix > #title or title:sub(suffix, suffix + 2) == " | ")
+end
+
+local function activity(p, fg)
   local status = terminal(p.session_id, p.block_id, "program_status")
   local records
   if status then
     records = status.records or {}
   end
-  p.state, p.detail, p.program, p.progress = Model.report(records)
+  local owner
+  p.state, p.detail, p.program, p.progress, owner = Model.report(records)
+  p.needs_input = codex_needs_input(p, fg, owner)
 end
 
 local function local_block(st, b)
@@ -49,16 +76,25 @@ local function local_block(st, b)
     and (not b.host_id or (st.host_id and b.host_id == st.host_id))
 end
 
+-- A viewer names its launcher after its own Rex block. A label can be
+-- renamed, and "Worktrees" is also a perfectly good name for a normal shell.
+local function viewer(b, res)
+  return res and res.child and res.child.argv0 == "worktrees.rex:" .. b.block_id
+end
+
 local function process(sid, b)
   local res = terminal(sid, b.block_id, "process")
   if not res then
     return
   end
+  if viewer(b, res) then
+    return nil, nil, nil, true
+  end
   local proc = res.foreground or res.child
   if not proc or not proc.cwd or proc.cwd:sub(1, 1) ~= "/" then
     return
   end
-  return proc.cwd, Text.basename(proc.script or proc.name or b.label or "Shell")
+  return proc.cwd, Text.basename(proc.script or proc.name or b.label or "Shell"), res.foreground
 end
 
 local function panes(opts, st, warnings)
@@ -79,7 +115,7 @@ local function panes(opts, st, warnings)
         for _, b in ipairs(l.blocks or {}) do
           pane_index = pane_index + 1
           if b.block_id ~= opts.viewer and local_block(st, b) and not b.availability then
-            local dir, program = process(s.session_id, b)
+            local dir, program, fg, browser = process(s.session_id, b)
             if dir then
               local title = w.label or "Terminal"
               if title:match("^Window %x+$") or title:match("^%s*$") then
@@ -101,10 +137,10 @@ local function panes(opts, st, warnings)
                 focused = w.focused_block_id == b.block_id,
               }
               if not opts.picker then
-                activity(p)
+                activity(p, fg)
               end
               result[#result + 1] = p
-            else
+            elseif not browser then
               unknown = unknown + 1
               local previous = opts.picker and opts.selected and opts.selected.previous
               if previous and previous.session == s.session_id and previous.window == w.window_id then
@@ -268,22 +304,25 @@ function M.scan(opts)
   return M.model(M.snapshot(opts))
 end
 
-local function source(opts)
+local function source(opts, background)
   local st = M.server(opts)
   local v = call("session.view", { session_id = opts.session_id })
   local expected = opts.viewer or opts.origin
+  local window = background and opts.window_id or v.active_window_id
   for _, w in ipairs(v.windows or {}) do
-    if w.window_id == v.active_window_id then
+    if w.window_id == window then
       for _, l in ipairs(w.layers or {}) do
         for _, b in ipairs(l.blocks or {}) do
           if b.block_id == expected and local_block(st, b) and not b.availability then
             if opts.viewer and b.owner and b.owner ~= opts.client then
               error("The viewer lost focus. Return to it and try again.", 0)
             end
-            if w.focused_block_id ~= expected or (opts.window_id and opts.window_id ~= w.window_id) then
+            if
+              (not background and w.focused_block_id ~= expected) or (opts.window_id and opts.window_id ~= w.window_id)
+            then
               error("Focus changed. Try again in the active pane.", 0)
             end
-            return { session_id = opts.session_id, window_id = w.window_id, block_id = expected }
+            return w, v, st, l
           end
         end
       end
@@ -291,7 +330,72 @@ local function source(opts)
   end
   error("The original terminal changed. Reopen Worktrees.", 0)
 end
-M.check_source = source
+
+function M.check_source(opts)
+  local w = source(opts)
+  return { session_id = opts.session_id, window_id = w.window_id, block_id = w.focused_block_id }
+end
+
+-- A palette can give focus back before the viewer's first frame. It may
+-- draw in the background, but actions still require a focused source.
+function M.check_viewer(opts)
+  assert(opts.viewer and opts.window_id)
+  source(opts, true)
+end
+
+-- A floating layer remembers its last focused block. When the user has
+-- split the layer, that can be a different terminal.
+local function raise(opts, layer, b)
+  local result = call("session.set_layer_state", {
+    session_id = opts.session_id,
+    layer_id = layer.layer_id,
+    state = "normal",
+    focus = true,
+  })
+  if #layer.blocks > 1 then
+    result = call("session.focus_block", { session_id = opts.session_id, block_id = b.block_id })
+  end
+  return { layer_id = layer.layer_id, block_id = b.block_id }, result.revision
+end
+
+-- Search only the invoking tab, from front to back, including minimized layers.
+function M.resume_browser(opts, last)
+  local w, v, st = source(opts)
+  for i = #w.layers, 1, -1 do
+    local layer = w.layers[i]
+    if layer.kind == "floating" then
+      for _, b in ipairs(layer.blocks or {}) do
+        if local_block(st, b) and not b.availability then
+          local known = last and b.block_id == last.block_id and layer.layer_id == last.layer_id
+          if known or viewer(b, terminal(opts.session_id, b.block_id, "process")) then
+            return raise(opts, layer, b)
+          end
+        end
+      end
+    end
+  end
+  return nil, v.revision
+end
+
+-- Only undo a direct hand-back to the invoking pane. A new terminal can
+-- also change ownership once while the palette closes.
+function M.recover_browser(opts)
+  local dest = opts.dest
+  local w, v, _, layer = source(opts, true)
+  if w.window_id ~= v.active_window_id or w.focused_block_id ~= opts.origin then
+    return
+  end
+  if layer ~= w.layers[#w.layers] or layer.layer_id ~= dest.layer_id or layer.state == "minimized" then
+    return
+  end
+  local changes = v.revision - dest.revision
+  if changes ~= 1 and not (dest.created and changes == 2) then
+    return
+  end
+  if os.time() <= dest.expires then
+    call("session.focus_block", { session_id = opts.session_id, block_id = opts.viewer })
+  end
+end
 
 function M.check_base(opts, base)
   source(opts)
@@ -505,12 +609,12 @@ function M.visit(opts, dest, waiting)
         for _, b in ipairs(l.blocks or {}) do
           if b.block_id == dest.block_id and local_block(st, b) and not b.availability then
             if waiting then
-              local dir = process(dest.session_id, b)
+              local dir, _, fg = process(dest.session_id, b)
               if not dir or dest.dir ~= dir then
                 return nil, "The waiting pane changed directories. Try again."
               end
-              activity(dest)
-              if dest.state ~= "blocked" and dest.state ~= "error" then
+              activity(dest, fg)
+              if not Model.needs_attention(dest) then
                 return nil, "The pane is no longer waiting."
               end
             end

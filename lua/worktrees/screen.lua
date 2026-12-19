@@ -2,43 +2,30 @@
 local Text = require("worktrees.text")
 local M = {}
 
-M.palette = {
-  base = "10151d",
-  rail = "151c26",
-  cap = "192330",
-  hover = "203e40",
-  rule = "334151",
-  selected = "6de1b7",
-  ink = "e2ebf3",
-  soft = "abbdcd",
-  muted = "8598ac",
-  leaf = "81e6bc",
-  iris = "b9afff",
-  sky = "86c8fa",
-  sun = "ffca79",
-  rose = "ff928f",
-  paper = "ffffff",
-}
-local color = {}
-for key, hex in pairs(M.palette) do
-  color[key] =
-    table.concat({ tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16) }, ";")
-end
+-- Leave text and backgrounds at the terminal defaults. The client resolves
+-- these ANSI accents and reverse video against its own palette at draw time.
+local accents = { muted = 2, rose = 31, leaf = 32, sun = 33, iris = 35, sky = 36 }
 
 local Line = {}
 Line.__index = Line
 
-function M.line(width, bg)
-  return setmetatable({ bg = bg or "base", left = math.max(0, width), runs = {} }, Line)
+function M.line(width, reverse)
+  return setmetatable({ reverse = reverse, left = math.max(0, width), runs = {} }, Line)
 end
 
-function Line:put(text, fg, bold, max, bg)
+function Line:put(text, fg, bold, max)
   if self.left <= 0 then
     return self
   end
   local s = Text.fit(Text.clean(text), math.min(self.left, max or self.left))
   if s ~= "" then
-    self.runs[#self.runs + 1] = { s, fg or "ink", bg or self.bg, bold or false }
+    -- Use one contrasting pair for the whole selection, including badges
+    -- and padding. Keep the attribute on each run when joining the inspector.
+    local attr = self.reverse and 7 or accents[fg] or 0
+    if attr == 2 and bold then
+      attr = 0
+    end
+    self.runs[#self.runs + 1] = { s, attr, bold or false }
     self.left = self.left - Text.width(s)
   end
   return self
@@ -64,10 +51,11 @@ end
 
 function Line:string(plain)
   self:space()
-  local out = {}
+  local out, last = {}, nil
   for _, r in ipairs(self.runs) do
-    if not plain then
-      out[#out + 1] = "\27[" .. (r[4] and "1" or "22") .. ";38;2;" .. color[r[2]] .. ";48;2;" .. color[r[3]] .. "m"
+    if not plain and (not last or last[2] ~= r[2] or last[3] ~= r[3]) then
+      out[#out + 1] = "\27[0" .. (r[3] and ";1" or "") .. (r[2] == 0 and "" or ";" .. r[2]) .. "m"
+      last = r
     end
     out[#out + 1] = r[1]
   end

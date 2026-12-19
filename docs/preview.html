@@ -31,12 +31,19 @@ button:disabled{opacity:.46;cursor:default;background:#17212b;color:inherit;bord
 kbd{font:12px/1.2 var(--mono);color:#a3b1c1}
 #frame{border-radius:12px;box-shadow:0 25px 55px #0205084d;border:1px solid #334050;overflow:hidden;background:#10151d}
 #screen,#measure{font:clamp(12px,1.2vw,15px)/1.62 var(--mono);font-variant-ligatures:none;white-space:pre;letter-spacing:0}
-#screen{overflow:hidden;outline:none;user-select:none;touch-action:manipulation}
+/* Example terminal palettes. In Rex the client supplies these colors. */
+#screen{overflow:hidden;outline:none;user-select:none;touch-action:manipulation;--fg:#e2ebf3;--bg:#10151d;--subtle:#99acbd;--red:#ff928f;--green:#81e6bc;--yellow:#ffca79;--magenta:#c5b6ff;--cyan:#86c8fa;color:var(--fg);background:var(--bg)}
+@media(prefers-color-scheme:light){
+  #screen{--fg:#22314a;--bg:#faf7f1;--subtle:#596878;--red:#a02332;--green:#087451;--yellow:#855504;--magenta:#7046a5;--cyan:#076986}
+}
+.sgr2{color:var(--subtle)}.sgr7{color:var(--bg);background:var(--fg)}
+.sgr31{color:var(--red)}.sgr32{color:var(--green)}.sgr33{color:var(--yellow)}.sgr35{color:var(--magenta)}.sgr36{color:var(--cyan)}
+.bold{font-weight:700}
 #measure{visibility:hidden;position:fixed;pointer-events:none}
 .line{height:1.62em}
 .line span{display:inline-block;vertical-align:top;height:100%}
 [data-hit]{cursor:pointer}
-[data-hit]:hover span{filter:brightness(1.18)}
+[data-hit]:hover span:not(.sgr7){background:color-mix(in srgb,var(--fg) 7%,var(--bg))}
 .foot{color:var(--muted);margin-top:15px;font-size:14px;padding:0 2px}
 .foot p{margin:0}
 #edit{width:100%;margin:12px auto 0;font:16px var(--mono);color:#fff;background:#141e29;border:1px solid #4c6b61;border-radius:6px;padding:11px}
@@ -259,19 +266,31 @@ function M.report(records)
   if not records then
     return "unknown"
   end
-  local state, detail, program, progress = "open", nil, nil, nil
+  local state, detail, program, progress, owner = "open"
   for _, r in ipairs(records) do
     local status = rank[r.state] and r.state or "idle"
     if rank[status] > rank[state] then
       state, detail = status, r.msg or r.title or r.kind
-      program, progress = r.effective_app or r.app, r.progress
+      program, progress, owner = r.effective_app or r.app, r.progress, r.owner
     end
   end
-  return state, detail, program, progress
+  return state, detail, program, progress, owner
+end
+
+-- Attention and progress can overlap. Keep the program's reported state.
+function M.needs_attention(p)
+  return p.state == "blocked" or p.state == "error" or (p.state == "working" and p.needs_input == true)
+end
+
+function M.summary(n)
+  if n.state == "working" and (n.target or n).needs_input then
+    return M.label.working .. " · " .. M.label.blocked
+  end
+  return M.label[n.state]
 end
 
 function M.status(p)
-  local label = M.label[p.state]
+  local label = M.summary(p)
   if p.progress and p.progress >= 0 and p.progress <= 100 and (p.state == "working" or p.state == "blocked") then
     return label .. "  " .. p.progress .. "%"
   end
@@ -315,7 +334,7 @@ local function aggregate(n, parent, index, nav)
     n.target = n
     n.state = n.state or "open"
     n.panes = 1
-    n.waiting = (n.state == "blocked" or n.state == "error") and 1 or 0
+    n.waiting = M.needs_attention(n) and 1 or 0
     n.running = n.state == "working" and 1 or 0
     return
   end
@@ -332,7 +351,8 @@ local function aggregate(n, parent, index, nav)
     if rank[child.state] > rank[n.state] then
       n.state = child.state
     end
-    -- Prefer a blocked pane, then preserve the user's existing focus.
+    -- Within a group, consider blocked panes, errors and working panes
+    -- with a request in that order. Otherwise preserve existing focus.
     local p = child.target
     if p then
       local score = (p.waiting > 0 and rank[p.state] * 10 or 0)
@@ -373,7 +393,7 @@ local function matches(n, query)
     .. " "
     .. (n.detail or "")
     .. " "
-    .. M.label[n.state]
+    .. M.summary(n)
     .. " "
     .. (n.program or "")
   return text:lower():find(query, 1, true) ~= nil
@@ -657,43 +677,30 @@ package.preload["worktrees.screen"]=function()
 local Text = require("worktrees.text")
 local M = {}
 
-M.palette = {
-  base = "10151d",
-  rail = "151c26",
-  cap = "192330",
-  hover = "203e40",
-  rule = "334151",
-  selected = "6de1b7",
-  ink = "e2ebf3",
-  soft = "abbdcd",
-  muted = "8598ac",
-  leaf = "81e6bc",
-  iris = "b9afff",
-  sky = "86c8fa",
-  sun = "ffca79",
-  rose = "ff928f",
-  paper = "ffffff",
-}
-local color = {}
-for key, hex in pairs(M.palette) do
-  color[key] =
-    table.concat({ tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16) }, ";")
-end
+-- Leave text and backgrounds at the terminal defaults. The client resolves
+-- these ANSI accents and reverse video against its own palette at draw time.
+local accents = { muted = 2, rose = 31, leaf = 32, sun = 33, iris = 35, sky = 36 }
 
 local Line = {}
 Line.__index = Line
 
-function M.line(width, bg)
-  return setmetatable({ bg = bg or "base", left = math.max(0, width), runs = {} }, Line)
+function M.line(width, reverse)
+  return setmetatable({ reverse = reverse, left = math.max(0, width), runs = {} }, Line)
 end
 
-function Line:put(text, fg, bold, max, bg)
+function Line:put(text, fg, bold, max)
   if self.left <= 0 then
     return self
   end
   local s = Text.fit(Text.clean(text), math.min(self.left, max or self.left))
   if s ~= "" then
-    self.runs[#self.runs + 1] = { s, fg or "ink", bg or self.bg, bold or false }
+    -- Use one contrasting pair for the whole selection, including badges
+    -- and padding. Keep the attribute on each run when joining the inspector.
+    local attr = self.reverse and 7 or accents[fg] or 0
+    if attr == 2 and bold then
+      attr = 0
+    end
+    self.runs[#self.runs + 1] = { s, attr, bold or false }
     self.left = self.left - Text.width(s)
   end
   return self
@@ -719,10 +726,11 @@ end
 
 function Line:string(plain)
   self:space()
-  local out = {}
+  local out, last = {}, nil
   for _, r in ipairs(self.runs) do
-    if not plain then
-      out[#out + 1] = "\27[" .. (r[4] and "1" or "22") .. ";38;2;" .. color[r[2]] .. ";48;2;" .. color[r[3]] .. "m"
+    if not plain and (not last or last[2] ~= r[2] or last[3] ~= r[3]) then
+      out[#out + 1] = "\27[0" .. (r[3] and ";1" or "") .. (r[2] == 0 and "" or ";" .. r[2]) .. "m"
+      last = r
     end
     out[#out + 1] = r[1]
   end
@@ -1274,6 +1282,7 @@ local Model = require("worktrees.model")
 local Route = require("worktrees.route")
 local Demo = require("worktrees.demo")
 
+local NO_WAITING = "No panes need attention"
 local App = {}
 App.__index = App
 
@@ -1295,6 +1304,9 @@ function App:warn(message)
 end
 
 function App:update(snapshot, automatic)
+  if snapshot.waiting > 0 and self.message == NO_WAITING then
+    self.message = nil
+  end
   local old = self.nav
   local previous = old:selected()
   if not previous then
@@ -1581,7 +1593,7 @@ function App:handle(key, value)
     self:refresh()
   elseif key == "!" or key == "tab" then
     if not nav:next_waiting() then
-      self.message = "No panes need attention"
+      self.message = NO_WAITING
     end
   elseif key == "up" or key == "k" then
     nav:select(nav.cursor - 1)
@@ -1637,7 +1649,7 @@ local Model = require("worktrees.model")
 local Screen = require("worktrees.screen")
 local Text = require("worktrees.text")
 local M = {}
-local tone = {
+local colors = {
   blocked = "sun",
   error = "rose",
   working = "leaf",
@@ -1649,13 +1661,20 @@ local tone = {
 }
 local indent = { repo = 0, tree = 1, tab = 2, pane = 3 }
 
+local function tone(n)
+  if n.state == "working" and n.waiting > 0 then
+    return "sun"
+  end
+  return colors[n.state]
+end
+
 local function count(n, label)
   return n .. " " .. label .. (n == 1 and "" or "s")
 end
 
 local function header(app, width)
   local nav = app.nav
-  local l = Screen.line(width, "cap"):put("  ⑂  ", "leaf", true):put("Worktrees", "paper", true)
+  local l = Screen.line(width):put("  ⑂  ", "leaf", true):put("Worktrees", "paper", true)
   if app.demo then
     l:put("   DEMO", "iris", true)
   end
@@ -1685,12 +1704,16 @@ local function note(n, room)
   end
   if n.waiting > 0 then
     if room < 30 then
-      return "! " .. n.waiting, tone[n.state]
+      return "! " .. n.waiting, tone(n)
     end
     if n.kind == "repo" then
       return n.waiting .. " waiting", "sun"
     end
-    return n.state == "error" and "● Failed" or "● Needs input", tone[n.state]
+    -- A single-pane tab stands in for its pane in the tree.
+    if n.state == "working" and n.panes == 1 and n.kind ~= "tree" and room >= 34 then
+      return "● " .. Model.summary(n), "sun"
+    end
+    return n.state == "error" and "● Failed" or "● Needs input", tone(n)
   end
   if n.running > 0 then
     if room < 30 then
@@ -1723,7 +1746,7 @@ local function note(n, room)
 end
 
 local function row(nav, n, width, selected, plain, create)
-  local l = Screen.line(width, selected and "hover" or "rail")
+  local l = Screen.line(width, selected)
   l:put(selected and "▎" or " ", selected and "leaf" or "muted", true)
   if plain and selected then
     l:put(">", "leaf")
@@ -1803,7 +1826,7 @@ local function inspector(app, n, width, height)
     add():put(repo.name, "iris", true):put(" / ", "muted"):put(t.name, "paper", true)
     local p = n.target
     if p then
-      add():put(Model.status(p), tone[p.state], true):put("  " .. (p.program or p.name), "soft")
+      add():put(Model.status(p), tone(p), true):put("  " .. (p.program or p.name), "soft")
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - 4)))
       end
@@ -1853,10 +1876,7 @@ local function inspector(app, n, width, height)
       local p = n.target
       section("REX", count(#t.children, "tab") .. "  ·  " .. count(t.panes, "pane"))
       add():put(p.session, "ink", true):put("  /  ", "muted"):put(p.window, "soft")
-      add()
-        :put("● ", tone[p.state])
-        :put(Model.status(p), tone[p.state], true)
-        :put("   " .. (p.program or p.name), "soft")
+      add():put("● ", tone(p)):put(Model.status(p), tone(p), true):put("   " .. (p.program or p.name), "soft")
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - #out)))
       end
@@ -1909,7 +1929,7 @@ end
 
 local function hint(app, width)
   local n = app.nav:selected()
-  local l = Screen.line(width, "cap"):space(2)
+  local l = Screen.line(width):space(2)
   if app.mode == "search" then
     return l:put("/  ", "leaf", true):put(app.nav.query):put("▏", "leaf")
   end
@@ -2113,7 +2133,7 @@ function M.frame(app, width, height)
           app.hit[y + 1] = { index = idx, width = rail, arrow = 3 + indent[n.kind] * 2, button = button }
         end
       else
-        l = Screen.line(rail, "rail")
+        l = Screen.line(rail)
         if #nav.rows == 0 and y == 2 then
           l:put(nav.query ~= "" and "   Nothing matched" or "   No Git worktrees found", "ink", true)
         end
@@ -2149,10 +2169,12 @@ function M.frame(app, width, height)
     if nav.unknown and nav.unknown > 0 and width >= 68 then
       index = nav.unknown .. " without cwd   " .. index
     end
-    if not wide and not app.details and p and p.waiting > 0 and p.detail and p.detail ~= "" then
+    if not app.details and p and p.needs_input and width < 44 then
+      info:put(Model.status(p), "sun", true):put("  " .. (p.program or p.name), "soft")
+    elseif not wide and not app.details and p and p.waiting > 0 and p.detail and p.detail ~= "" then
       -- Surface the question while moving through the narrow sidebar.
       -- The full path, checkout and program remain available with i.
-      info:put(p.detail, tone[p.state], true, info.left - 1)
+      info:put(p.detail, tone(p), true, info.left - 1)
     else
       info:put(place, "soft", false, info.left - Text.width(index) - 1):right(index, "muted")
     end
@@ -2170,7 +2192,6 @@ os.getenv = function()
 end
 local App = require("worktrees.app")
 local View = require("worktrees.view")
-local colors = require("worktrees.screen").palette
 local app = App.new({ demo = true })
 
 local function html(s)
@@ -2208,15 +2229,8 @@ function render(_, key, value, y, w, h)
     out[#out + 1] = '<div class="line" data-y="' .. i .. '"' .. a .. ">"
     l:space()
     for _, r in ipairs(l.runs) do
-      local bold = r[4] and ";font-weight:700" or ""
-      out[#out + 1] = '<span style="color:#'
-        .. colors[r[2]]
-        .. ";background:#"
-        .. colors[r[3]]
-        .. bold
-        .. '">'
-        .. html(r[1])
-        .. "</span>"
+      local bold = r[3] and " bold" or ""
+      out[#out + 1] = '<span class="sgr' .. r[2] .. bold .. '">' .. html(r[1]) .. "</span>"
     end
     out[#out + 1] = "</div>"
   end

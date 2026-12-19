@@ -3,7 +3,6 @@ os.getenv = function()
 end
 local App = require("worktrees.app")
 local View = require("worktrees.view")
-local colors = require("worktrees.screen").palette
 local app = App.new({ demo = true })
 
 local function html(s)
@@ -41,15 +40,8 @@ function render(_, key, value, y, w, h)
     out[#out + 1] = '<div class="line" data-y="' .. i .. '"' .. a .. ">"
     l:space()
     for _, r in ipairs(l.runs) do
-      local bold = r[4] and ";font-weight:700" or ""
-      out[#out + 1] = '<span style="color:#'
-        .. colors[r[2]]
-        .. ";background:#"
-        .. colors[r[3]]
-        .. bold
-        .. '">'
-        .. html(r[1])
-        .. "</span>"
+      local bold = r[3] and " bold" or ""
+      out[#out + 1] = '<span class="sgr' .. r[2] .. bold .. '">' .. html(r[1]) .. "</span>"
     end
     out[#out + 1] = "</div>"
   end

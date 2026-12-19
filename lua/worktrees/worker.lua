@@ -8,6 +8,10 @@ function M.run(task, opts)
   if task == "scan" then
     return Host.snapshot(opts)
   end
+  if task == "refocus" then
+    rex.sleep(0.25)
+    return Host.recover_browser(opts)
+  end
   opts.palette = true
   if task == "open" then
     return Host.open(opts, opts.selected, false)
@@ -67,6 +71,29 @@ local function request(task, opts)
   local input = assert(rex.json.encode({ task = task, opts = o }))
   return cmd,
     { stdin = input, text = false, timeout = 9, env = { REX_CLIENT = false, REX_SESSION = false, REX_BLOCK = false } }
+end
+
+-- The app can return focus to the original pane when its palette closes,
+-- after the action has returned. Schedule one guarded check, never a loop.
+function M.after_palette(opts, target, revision, created)
+  local cmd, options = request("refocus", {
+    bin = opts.bin,
+    socket = opts.socket,
+    root = opts.root,
+    instance = opts.instance,
+    session_id = opts.session_id,
+    window_id = opts.window_id,
+    client = opts.client,
+    origin = opts.origin,
+    viewer = target.block_id,
+    dest = { layer_id = target.layer_id, revision = revision, created = created, expires = os.time() + 1 },
+  })
+  options.detach, options.timeout = true, nil
+  options.stdout, options.stderr = false, false
+  local job, why = rex.exec.start(cmd, options)
+  if not job then
+    rex.log("warn", "Could not check Worktrees focus: " .. tostring(why))
+  end
 end
 
 local function decode(r, reason)

@@ -5,6 +5,7 @@ local Model = require("worktrees.model")
 local Route = require("worktrees.route")
 local Demo = require("worktrees.demo")
 
+local NO_WAITING = "No panes need attention"
 local App = {}
 App.__index = App
 
@@ -26,6 +27,9 @@ function App:warn(message)
 end
 
 function App:update(snapshot, automatic)
+  if snapshot.waiting > 0 and self.message == NO_WAITING then
+    self.message = nil
+  end
   local old = self.nav
   local previous = old:selected()
   if not previous then
@@ -312,7 +316,7 @@ function App:handle(key, value)
     self:refresh()
   elseif key == "!" or key == "tab" then
     if not nav:next_waiting() then
-      self.message = "No panes need attention"
+      self.message = NO_WAITING
     end
   elseif key == "up" or key == "k" then
     nav:select(nav.cursor - 1)

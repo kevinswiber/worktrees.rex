@@ -120,7 +120,63 @@ They may see paths and branch names. The first answer wins. Session selection
 is queued for the invoking client, while focus within a session is shared.
 A private per-device menu would require a stronger Rex UI contract.
 
-### What would change the decision
+## 7. Let the terminal style the floating tree · Accepted
+
+The original tree painted a fixed dark background and RGB text to match the
+prototype. That obscured the terminal theme, especially in light mode. Use
+default text and background colors, ANSI accents for status and reverse video
+for selection. Keep text labels and a plain selection marker with `NO_COLOR`.
+Each client can render its own palette without the plugin reading or setting
+any device preferences. Only the offline preview needs example colors.
+
+## 8. Bring the existing browser forward · Accepted
+
+**Browse Worktrees** opens one floating browser per Rex tab. Reopening it
+restores the search, folds and selection by keeping the same process alive.
+A shared browser for the whole session would take you away from the tab
+where you invoked it. Closing a browser ends its lifetime.
+
+Look for the browser in the active tab’s floating layers, including minimized
+ones. Its launcher identifies itself with its own Rex block ID. This also
+works after renaming the pane or reloading the config. A terminal named
+“Worktrees” is safe to use for anything else. Keep the most recently created
+IDs in memory while Rex starts the launcher. A creation key scoped to the
+tab and session revision lets simultaneous retries share one result.
+
+Raising the layer and focusing the block are distinct in Rex. Restore and
+raise with `session.set_layer_state` and focus the tree explicitly if the
+layer has a split. The command palette can return focus to its original
+pane as it closes. Check once after a quarter second and correct only a
+direct return to that pane while the browser is still on top. A tab switch,
+minimize or other focus change cancels the correction. The browser can draw
+its first frame in the background. Acting on a selection still requires focus.
+
+[Browser tests](../tests/browser.py) check the focused block and the front
+layer on a private Rex server and simulate the palette handing focus back.
+
+## 9. Recognize input requests while Codex works · Accepted
+
+A Codex question can be open while the agent continues working.
+[Codex 0.178.0](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/bottom_pane/mod.rs#L2006-L2040)
+signals this in its terminal title while its OSC 7501 state stays `working`.
+A status-only check misses the request. Treating it as blocked would hide
+the ongoing work.
+
+Show **Working · Needs input** and count the pane once in each group. For
+a working Codex report, match the foreground process name and PID against
+both the status owner and the title owner. Recognize both frames of
+`Action Required`. Discard the title and keep only the flag. A tab label,
+a title without a matching owner or a finished process cannot trigger it.
+An explicit blocked or error report still wins. **Next Waiting Agent**
+checks again before switching, and the ordinary **Worktrees…** picker
+continues to skip activity checks.
+
+This depends on Codex’s title format and its title settings. Retire the
+fallback if [Rex exposes pending questions directly](https://discord.com/channels/1546797889009881158/1569727664309141534).
+The [attention test](../tests/attention.py) exercises both title frames,
+a cleared request, live refresh, Next and Return on an isolated Rex server.
+
+## What would change the decision
 
 Try **Worktrees…** with one existing split, two tabs for the same checkout,
 and a second repository. Keep it if the first case takes one choice, both
