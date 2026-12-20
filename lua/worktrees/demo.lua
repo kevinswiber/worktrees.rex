@@ -31,7 +31,7 @@ function M.new()
   local id = 0
   local function pane(t, win, name, state, detail, current)
     id = id + 1
-    Model.add(t, {
+    local p = {
       session = t.name,
       session_id = t.id,
       window = win,
@@ -44,7 +44,9 @@ function M.new()
       current = current,
       focused = current,
       active = current,
-    })
+    }
+    Model.add(t, p)
+    return p
   end
   local c = repo("clutch.rex")
   local main = tree(c, "main", "4855d1b7", "Check Lua API stubs")
@@ -60,16 +62,17 @@ function M.new()
   pane(plugin, "Shell", "fish", "idle")
   local ui = tree(c, "fix/viewer-focus", "6f639cc2", "Keep focus on the invoking client")
   pane(ui, "Viewer", "Claude", "working", "Checking navigation on reopen")
-  tree(c, "chore/ci-matrix", "12f7348f", "Split Windows config checks")
+  local ci = tree(c, "chore/ci-matrix", "12f7348f", "Split Windows config checks")
   local s = repo("session-names.rex")
   pane(tree(s, "main", "bd39c0a0", "Remember the first directory"), "Terminal", "fish", "idle")
-  pane(
-    tree(s, "feat/remote-projects", "be7a0064", "Recheck the remote connection"),
-    "Agent",
-    "Codex",
-    "working",
-    "Verifying the session host"
-  )
+  local remote = tree(s, "feat/remote-projects", "be7a0064", "Recheck the remote connection")
+  local agent = pane(remote, "Agent", "Codex", "working", "Verifying the session host")
+  -- This agent started in the main checkout and reported two others. Its
+  -- pane sits under the first and the second shows a link to it.
+  agent.dir = s.path
+  agent.assignment = { source = "agent", agent = "codex", at = os.time() - 240, path = remote.path, repo = s.id }
+  agent.also = { { id = ci.id, repo = c.name, name = ci.name } }
+  Model.link(ci, agent)
   local ws = repo("workspaces.rex")
   tree(ws, "main", "b63aee61", "Read isolated history")
   pane(

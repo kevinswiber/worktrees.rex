@@ -99,6 +99,11 @@ function App:open(n, here)
     self.nav:fold("toggle")
     return
   end
+  if n.kind == "link" then
+    -- Enter follows the link to the pane under its own checkout. t and s
+    -- keep their meaning for the checkout that shows the link.
+    n = here == nil and n.target or Model.tree(n)
+  end
   local t = Model.tree(n)
   if t.unavailable then
     self:warn(t.unavailable)
