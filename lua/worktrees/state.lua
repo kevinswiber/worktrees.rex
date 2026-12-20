@@ -258,7 +258,9 @@ function M.placement(instance, block, fg, agents, proves)
       agent = report.agent,
       related = report.related,
       at = report.at,
-      resume = report.resume and report.conv or nil,
+      -- The conversation to hold the program to: one its resume record
+      -- confirmed, or the one the user paired.
+      resume = (report.resume or report.method == "paired") and report.conv or nil,
     }
   end
   if manual then

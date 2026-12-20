@@ -143,7 +143,13 @@ function M.identify(st, who, list, complete)
   if pair and pair.state == "paired" and pair.instance == st.instance_id then
     for _, b in ipairs(list) do
       local report = b.block_id == pair.block and State.report(st.instance_id, b.block_id, b.fg)
-      if report and report.method == "paired" and report.conv == who.conv then
+      -- A pairing ends when the same process names another conversation.
+      if
+        report
+        and report.method == "paired"
+        and report.conv == who.conv
+        and Host.resumes(b.session_id, b.block_id, b.fg, who.conv) ~= false
+      then
         b.method = "paired"
         return b
       end
@@ -155,14 +161,18 @@ function M.identify(st, who, list, complete)
       found[#found + 1] = b
     end
   end
-  if #found == 1 then
-    found[1].method = "resume"
-    return found[1]
-  end
   if #found > 1 then
     return nil, "ambiguous"
   end
-  return nil, complete and "unpaired" or "incomplete", pair and pair.state == "pending" and pair or nil
+  -- One match is the only match when Rex showed every session.
+  if not complete then
+    return nil, "incomplete"
+  end
+  if found[1] then
+    found[1].method = "resume"
+    return found[1]
+  end
+  return nil, "unpaired", pair and pair.state == "pending" and pair or nil
 end
 
 -- Resolve through Git, then require the directory's checkout in the
@@ -508,7 +518,10 @@ function commands.show(args, st)
       lines[#lines + 1] = "Shown    no. The user pinned this pane to " .. pinned .. "."
     elseif not valid then
       lines[#lines + 1] = "Shown    no. The pane follows its terminal directory."
-    elseif report.resume and Host.resumes(pane.session_id, pane.block_id, pane.fg, report.conv) == false then
+    elseif
+      (report.resume or report.method == "paired")
+      and Host.resumes(pane.session_id, pane.block_id, pane.fg, report.conv) == false
+    then
       lines[#lines + 1] = "Shown    no. The pane moved to another conversation."
     else
       result.active = true

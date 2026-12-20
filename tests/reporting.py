@@ -886,7 +886,7 @@ def records():
         sid, shell = lab.session(launch)
         one = lab.agent(sid, launch, "One")
         two = lab.agent(sid, launch, "Two")
-        x, y, z, w = (f"019a0000-0000-7000-8000-00000000000{i}" for i in range(4))
+        x, y, z, w, v = (f"019a0000-0000-7000-8000-00000000000{i}" for i in range(5))
 
         def publish(bid, thread):
             assert lab.run(sid, bid, f"'{lab.emit}' {thread}") == 0
@@ -957,9 +957,37 @@ def records():
             raise AssertionError("Paired a pane that names another conversation")
         assert lab.report(one)["primary"]["path"] == real(repo)
         lab.outside("unpair", thread=w)
+
+        # A paired pane whose program then names another conversation. The
+        # first conversation can no longer set or clear what that pane shows.
+        three = lab.agent(sid, launch, "Three")
+        code, asked = lab.outside("set", linked, thread=w)
+        assert code == 2 and asked["code"], asked
+        lab.focus(sid, three)
+        assert lab.invoke(sid, three, "pair", {"id": asked["code"]})["paired"]
         lab.focus(sid, shell)
+        under(lab.model(sid, shell), three, linked, "agent")
+        paired = lab.report(three)
+        assert paired["method"] == "paired" and "resume" not in paired, paired
+        publish(three, v)
+        under(lab.model(sid, shell), three)
+        code, shown = lab.outside("show", thread=w)
+        assert code == 2 and shown["reason"] == "unpaired", shown
+        code, result = lab.outside("set", repo, thread=w)
+        assert code == 2 and result["reason"] == "unpaired", result
+        code, result = lab.outside("clear", thread=w)
+        assert code == 0 and "block_id" not in result, result
+        assert lab.report(three) == paired
+        code, shown = lab.outside("show", thread=v)
+        assert code == 0 and shown["block_id"] == three and not shown["active"], shown
+        assert "another conversation" in shown["message"], shown
+        # The first conversation returns to that process and to its report.
+        publish(three, w)
+        under(lab.model(sid, shell), three, linked, "agent")
+        code, shown = lab.outside("show", thread=w)
+        assert code == 0 and shown["block_id"] == three and shown["active"], shown
         print(
-            "PASS  A changed conversation ends its report, and a code cannot claim a pane that names another."
+            "PASS  A changed conversation ends its report and its pairing, and a code cannot claim a pane that names another."
         )
 
         # A restarted server restores the panes under the same IDs, each

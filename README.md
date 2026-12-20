@@ -124,7 +124,7 @@ Two matching panes, a nested or headless child agent, a shell prompt and an unre
 2. Run **Pair Agent with Pane…** from the command palette.
 3. Pick the code.
 
-The saved report applies right away. Later reports from that conversation need no code while the same program stays in the pane. A code lasts 15 minutes. The action refuses a pane whose program reports a different conversation. `worktrees-report unpair` forgets the pairing.
+The saved report applies right away. Later reports from that conversation need no code while the same program stays in the pane and names no other conversation. A code lasts 15 minutes. The action refuses a pane whose program reports a different conversation. `worktrees-report unpair` forgets the pairing.
 
 **Your choice wins.** A report for a pane you assigned is saved and stays hidden. `show` says so. To refuse a report without picking a checkout, choose **Follow terminal directory** in **Assign Pane to Worktree…**. The same menu offers **Follow codex’s report** to hand placement back.
 

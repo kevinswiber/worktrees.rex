@@ -151,7 +151,8 @@ function M.proof(sid, block, fg)
 end
 
 -- A manual choice, else the agent's report. A report that was tied to a
--- resume record ends when the same process moves to another conversation.
+-- resume record or a pairing ends when the same process moves to another
+-- conversation.
 -- A missing record proves nothing, since programs may withhold it.
 -- Returns the placement in use, a report set aside by a manual choice, and
 -- that choice.

@@ -333,22 +333,25 @@ reports for its pane.
 **Resume record.** A caller outside every pane needs a conversation ID. It
 comes from `--id`, or from `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`.
 If exactly one pane’s foreground program published a resume record naming
-that ID, that pane is the one. Two matches identify none. Rex accepts these
-records only with session restore enabled.
+that ID, that pane is the one. Two matches identify none. Neither does one
+match while Rex cannot read every session, because another match could be
+out of sight. Rex accepts these records only with session restore enabled.
 
 **Pairing.** Otherwise `set` saves the report under a four-character code
 and exits with 2. The user focuses the agent’s pane, runs **Pair Agent with
 Pane…** and picks the code. The action checks the focused pane and its
 program again and refuses a pane whose resume record names another
 conversation. Codes last 15 minutes. Later calls from that conversation
-need no code while the same process stays in the pane.
+need no code while the same process stays in the pane and names no other
+conversation.
 
 A report is tied to the server instance, the foreground process and its
 name. It ends when that process ends. It returns after a restart of the
 program or the Rex server only when the program now in the pane publishes a
 resume record for the same conversation. When Rex confirmed the
-conversation at report time, a record naming a different one ends the
-report in the same process.
+conversation at report time, or the user paired it, a record naming a
+different one ends the report in the same process. The earlier conversation
+can then no longer set or clear what that pane shows.
 
 Stored files hold a 14-digit tag derived from the conversation ID. The ID,
 the resume command and its arguments are never written or printed. The tag

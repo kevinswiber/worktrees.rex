@@ -2,6 +2,7 @@
 assert(rex == nil, "Run with a standalone Lua interpreter")
 package.path = "./lua/?.lua;./lua/?/init.lua;" .. package.path
 local App = require("worktrees.app")
+local Host = require("worktrees.host")
 local Model = require("worktrees.model")
 local Report = require("worktrees.report")
 local State = require("worktrees.state")
@@ -97,6 +98,49 @@ for _, bad in ipairs({ "two words", "-flag", string.rep("a", 33), "x\27[31m" }) 
   local ok, err = pcall(Report.conversation, { agent = bad }, {}, env({}))
   assert(not ok and err.code == Report.exit.invalid, bad)
 end
+
+-- Outside every pane, a conversation needs a resume record or a pairing.
+-- Each pane's record names one conversation here, or none.
+local kept = { resumes = Host.resumes, pairing = State.pairing, report = State.report }
+local named, pairing, saved = {}, nil, nil
+Host.resumes = function(_, block, _, asked)
+  if named[block] ~= nil then
+    return named[block] == asked
+  end
+end
+State.pairing = function()
+  return pairing
+end
+State.report = function()
+  return saved
+end
+local function identified(complete)
+  local list = { pane("a", 20, "codex"), pane("b", 21, "codex") }
+  local hit, why = Report.identify({ instance_id = "i" }, { conv = tag }, list, complete)
+  return hit and (hit.block_id .. " " .. hit.method) or why
+end
+named = { a = tag }
+eq(identified(true), "a resume")
+-- A session Rex could not read may hold a second match.
+eq(identified(false), "incomplete")
+named = { a = tag, b = tag }
+eq(identified(true), "ambiguous")
+named = {}
+eq(identified(true), "unpaired")
+eq(identified(false), "incomplete")
+eq(Report.identify({ instance_id = "i" }, {}, {}, true), nil)
+-- A pairing names its pane. It holds while the program says nothing or
+-- names the same conversation, and ends when it names another.
+pairing, saved = { state = "paired", instance = "i", block = "b" }, { method = "paired", conv = tag }
+eq(identified(true), "b paired")
+eq(identified(false), "b paired")
+named = { b = tag }
+eq(identified(true), "b paired")
+named = { b = State.fingerprint(other) }
+eq(identified(true), "unpaired")
+named = { a = tag, b = State.fingerprint(other) }
+eq(identified(true), "a resume")
+Host.resumes, State.pairing, State.report = kept.resumes, kept.pairing, kept.report
 
 -- The demo agent reports a second checkout. Its pane stays under the first.
 local function frame(app, w, h)
