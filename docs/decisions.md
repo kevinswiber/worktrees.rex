@@ -299,7 +299,11 @@ beyond status. The [reporting tests](../tests/reporting.py) run the real
 command against isolated Rex servers with a stand-in agent program. In a
 separate hands-on check, a headless Claude Code 2.1.353 with the skill
 reported the two checkouts it edited, left out one it only read and cleared
-the report when it finished. A read-only task produced no report.
+the report when it finished. A read-only task produced no report. A Codex
+0.179.0 with the skill in its project reported in one of two tasks that did
+not mention reporting. The quick two-file edit went unreported. When the
+command asked for pairing, Codex passed the code on once and kept working.
+It cleared the report when told the work was over.
 
 ## 14. Identify the pane from evidence Rex can check · Trial
 
@@ -307,9 +311,11 @@ A report is only useful on the right pane. A
 [shared Codex daemon](https://discord.com/channels/1546797889009881158/1566880967162069044)
 can run tools with the environment and directory of whichever pane started
 it.
-In a Codex 0.179.0 tool call started from a Rex pane, `REX_BLOCK` was
-absent and `CODEX_THREAD_ID` was present. A wrong guess moves another
-agent’s pane, so a missing or ambiguous identity changes nothing.
+By default Codex 0.179.0 runs each tool call under that daemon, a child of
+no pane. The call had `CODEX_THREAD_ID`, the conversation’s directory and
+the daemon’s `PATH`. `REX_BLOCK` and `REX_SERVER` were absent. A wrong guess
+moves another agent’s pane, so a missing or ambiguous identity changes
+nothing.
 
 | Signal | Use | Why |
 | --- | --- | --- |
@@ -369,7 +375,19 @@ serves without trusting the environment. The [reporting tests](../tests/reportin
 cover two agents in one directory, callers outside every pane, nested
 agents, ambiguous records, stale codes, a replaced program and a server
 restart. A real Claude Code session identified its pane by process tree and
-by resume record. The Codex paths ran against a stand-in program.
+by resume record.
+
+A hands-on check with Codex 0.179.0 on an isolated Rex server matched the
+design. Two default sessions started from one directory were unidentified,
+each got its own code, and each report landed on its own pane after
+pairing. Later calls needed no code. After `/new` the new conversation was
+unidentified again, and the earlier report stayed until the new one paired.
+After exit and `codex resume` the report did not return and Codex had to
+pair again. With `--no-daemon`, tools ran under the pane and the process
+tree identified it. A `codex exec` child was refused as nested. Codex
+[publishes no resume record yet](https://www.superlogical.com/rex/docs/features/session-restore#programs-that-resume),
+so that path stays covered by the stand-in program only. The pairing action
+ran with a scripted pick, not the native menu.
 
 ## 15. Show a related checkout as a link · Trial
 

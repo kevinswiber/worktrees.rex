@@ -112,11 +112,13 @@ ln -s ~/src/worktrees.rex/skills/worktrees-report ~/.codex/skills/worktrees-repo
 
 **Which pane.** Worktrees never guesses. It ignores `REX_BLOCK`, focus and directories, because a shared Codex daemon can hand several panes the same values. A report lands only on a pane Rex can confirm, in this order. [Decision 14](docs/decisions.md#14-identify-the-pane-from-evidence-rex-can-check--trial) has the details.
 
-1. The caller descends from one pane’s foreground program. This covers Claude Code and scripts.
+1. The caller descends from one pane’s foreground program. This covers Claude Code, scripts and `codex --no-daemon`.
 2. The pane’s program published a [resume record](https://www.superlogical.com/rex/docs/build/program-resume) for the caller’s conversation, and no other pane did.
 3. You paired the conversation with a pane.
 
 Two matching panes, a nested or headless child agent, a shell prompt and an unreadable session all change nothing. The command exits with 2.
+
+**Codex.** By default Codex runs its tools in a shared background server, outside every pane, and it publishes no resume record yet. A Codex pane therefore pairs once for each conversation. After `/new` or `codex resume` the agent asks again. Until then the pane keeps showing the earlier report, unless Codex exits. `codex --no-daemon` runs tools under the pane, so the first check finds it and no pairing is needed.
 
 **Pair once when asked.** When neither check finds the pane, `set` saves the report and prints a four-character code. The agent passes it on to you.
 
