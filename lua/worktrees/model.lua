@@ -59,12 +59,33 @@ function M.status(p)
   return label
 end
 
--- An agent can be replaced in the same pane and the same checkout.
+-- The checkouts an agent reported besides its primary one, in order.
+local function related(a)
+  local paths = {}
+  for i, item in ipairs(a.related or {}) do
+    paths[i] = item.repo .. "\0" .. item.path
+  end
+  return table.concat(paths, "\0")
+end
+
+-- An agent can be replaced in the same pane and the same checkout. A report
+-- and a manual choice for the same checkout are still different placements.
 function M.same_assignment(a, b)
   if not a or not b then
     return a == b
   end
-  return a.repo == b.repo and a.path == b.path and a.pid == b.pid and a.program == b.program
+  return a.repo == b.repo
+    and a.path == b.path
+    and a.pid == b.pid
+    and a.program == b.program
+    and a.source == b.source
+    and a.follow == b.follow
+    and related(a) == related(b)
+end
+
+-- Rescan Git when a pane's placement changes, even in the same directory.
+function M.placement_key(a)
+  return (a.source or "") .. "\0" .. a.path .. "\0" .. related(a)
 end
 
 function M.add(tree, p)
@@ -93,6 +114,24 @@ function M.add(tree, p)
   tab.children[#tab.children + 1] = p
 end
 
+-- A second way to reach a pane that lives under another checkout. Links stay
+-- out of children, so no count, default target or Next stop sees them twice.
+function M.link(tree, p)
+  tree.links = tree.links or {}
+  tree.links[#tree.links + 1] = {
+    kind = "link",
+    id = "link:" .. p.block_id .. ":" .. tree.id,
+    pane = p,
+    name = p.name,
+    session = p.session,
+    children = {},
+  }
+end
+
+function M.links(n)
+  return n.links or {}
+end
+
 -- One pane can report a parent and several child tasks. Count that pane at most once.
 local function aggregate(n, parent, index, nav)
   n.parent = parent
@@ -111,6 +150,11 @@ local function aggregate(n, parent, index, nav)
   end
   n.target, n.current, n.state = nil, false, "closed"
   n.panes, n.waiting, n.running, n.completed = 0, 0, 0, 0
+  for _, link in ipairs(M.links(n)) do
+    link.parent, link.target, link.current = n, link.pane, false
+    link.state, link.panes, link.waiting, link.running, link.completed = "open", 0, 0, 0, 0
+    index[link.id] = link
+  end
   for _, child in ipairs(n.children) do
     aggregate(child, n, index, nav)
     n.panes = n.panes + child.panes
@@ -153,6 +197,9 @@ function M.repo(n)
 end
 
 function M.expandable(n)
+  if #M.links(n) > 0 then
+    return true
+  end
   return #n.children > 0 and not (n.kind == "tab" and #n.children == 1)
 end
 
@@ -168,6 +215,15 @@ local function matches(n, query)
     .. M.summary(n)
     .. " "
     .. (n.program or "")
+    .. " "
+    .. (n.assignment and n.assignment.agent or "")
+  if n.kind == "link" then
+    -- Find a linked agent by its own name or by the checkout it works from.
+    local p = n.target
+    local home = M.tree(p)
+    text = text .. " " .. (p.program or "") .. " " .. (p.assignment and p.assignment.agent or "")
+    text = text .. " " .. home.parent.name .. " " .. home.name
+  end
   return text:lower():find(query, 1, true) ~= nil
 end
 
@@ -179,11 +235,14 @@ function Nav:rows_for(query)
     rows[at] = n
     local expand = M.expandable(n) and self.open[n.id]
     if query ~= "" then
-      expand = #n.children > 0
+      expand = #n.children > 0 or #M.links(n) > 0
     end
     if expand then
       for _, child in ipairs(n.children) do
         append(child, pass)
+      end
+      for _, link in ipairs(M.links(n)) do
+        append(link, pass)
       end
     end
     if not pass and #rows == at then
@@ -360,7 +419,10 @@ end
 local function reveal_next(self, field)
   local selected = self:selected()
   local anchor = self.current
-  if selected and (selected.kind == "pane" or (selected.kind == "tab" and #selected.children == 1)) then
+  if
+    selected
+    and (selected.kind == "pane" or selected.kind == "link" or (selected.kind == "tab" and #selected.children == 1))
+  then
     anchor = selected.target
   end
   local next_item = after(self, anchor and anchor.block_id, field)

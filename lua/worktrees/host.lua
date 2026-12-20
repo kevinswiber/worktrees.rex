@@ -107,6 +107,105 @@ local function process(sid, b)
   return proc.cwd, Text.basename(proc.script or proc.name or b.label or "Shell"), res.foreground
 end
 
+-- Rex names a process by its file. Claude Code's file is a version number,
+-- so prefer the name it was started with.
+function M.program(fg)
+  local name = Text.basename(fg.script or fg.argv0 or fg.name or ""):gsub("^%-", "")
+  return Text.clean(name ~= "" and name or fg.name or "program")
+end
+
+local function identifier(text)
+  return type(text) == "string"
+    and #text == 36
+    and text:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil
+end
+
+-- Does this program's own resume record name the conversation? Compare
+-- fingerprints and keep nothing: a resume command can hold a secret.
+-- Returns true, false for another conversation, or nil when Rex has no answer.
+function M.resumes(sid, block, fg, conv)
+  local res = terminal(sid, block, "program_resume_records")
+  local other
+  for _, record in ipairs(res and res.records or {}) do
+    local owner = record.owner
+    if owner and owner.pid == fg.pid and owner.name == fg.name then
+      for _, arg in ipairs(record.command or {}) do
+        if identifier(arg) then
+          if State.fingerprint(arg) == conv then
+            return true
+          end
+          other = false
+        end
+      end
+    end
+  end
+  return other
+end
+
+-- For a report whose process is gone: does the program now in this pane
+-- name the same conversation? True after a resume or a restored session.
+function M.proof(sid, block, fg)
+  return function(conv)
+    return M.resumes(sid, block, fg, conv) == true
+  end
+end
+
+-- A manual choice, else the agent's report. A report that was tied to a
+-- resume record or a pairing ends when the same process moves to another
+-- conversation.
+-- A missing record proves nothing, since programs may withhold it.
+-- Returns the placement in use, a report set aside by a manual choice, and
+-- that choice.
+local function placement(opts, sid, block, fg)
+  local place, aside, manual = State.placement(opts.instance, block, fg, opts.agents, M.proof(sid, block, fg))
+  local report = aside or (place and place.source == "agent" and place) or nil
+  if report and report.resume then
+    local same = M.resumes(sid, block, fg, report.resume)
+    report.resume = nil
+    if same == false then
+      if aside then
+        aside = nil
+      else
+        place = nil
+      end
+    end
+  end
+  return place, aside, manual
+end
+
+-- Every local terminal, for callers that need no tree.
+function M.blocks(st)
+  local result, complete = {}, true
+  local list = call("session.attach_all", { event_scope = "session" })
+  for _, s in ipairs(list.sessions or {}) do
+    local v = rex.call("session.view", { session_id = s.session_id })
+    if not v then
+      complete = false
+    end
+    for _, w in ipairs(v and v.windows or {}) do
+      for _, l in ipairs(w.layers or {}) do
+        for _, b in ipairs(l.blocks or {}) do
+          if local_block(st, b) and not b.availability then
+            local res = terminal(s.session_id, b.block_id, "process")
+            local fg = res and not viewer(b, res) and res.foreground
+            if fg and type(fg.pid) == "number" and fg.pid > 0 and fg.name then
+              result[#result + 1] = {
+                session_id = s.session_id,
+                window_id = w.window_id,
+                block_id = b.block_id,
+                session = s.label,
+                window = w.label,
+                fg = fg,
+              }
+            end
+          end
+        end
+      end
+    end
+  end
+  return result, complete
+end
+
 local function panes(opts, st, warnings)
   local result = {}
   -- rex do needs a stream attachment to inspect other sessions. Request only
@@ -142,11 +241,11 @@ local function panes(opts, st, warnings)
                 pane_index = pane_index,
                 name = program,
                 dir = dir,
-                assignment = State.assignment(st.instance_id, b.block_id, fg),
                 current = b.block_id == opts.origin,
                 active = w.window_id == v.active_window_id,
                 focused = w.focused_block_id == b.block_id,
               }
+              p.assignment = placement(opts, s.session_id, b.block_id, fg)
               if not opts.picker then
                 activity(p, fg, opts.completions)
               end
@@ -201,7 +300,7 @@ function M.snapshot(opts)
     dirs[p.dir] = p.current and "source" or dirs[p.dir] or "seen"
     if p.assignment then
       -- Identical process directories can have different assignments.
-      dirs[p.block_id] = p.assignment.path
+      dirs[p.block_id] = Model.placement_key(p.assignment)
     end
   end
   if same then
@@ -256,10 +355,15 @@ function M.snapshot(opts)
       p.root = root(p.dir)
       discover(p.root)
     end
-    if p.assignment and opts.discover ~= false and not trees[p.assignment.path] then
-      local path = p.assignment.path
-      if root(path) == path then
-        discover(path)
+    if p.assignment and opts.discover ~= false then
+      local places = { p.assignment }
+      for _, item in ipairs(p.assignment.related or {}) do
+        places[#places + 1] = item
+      end
+      for _, place in ipairs(places) do
+        if not trees[place.path] and root(place.path) == place.path then
+          discover(place.path)
+        end
       end
     end
   end
@@ -310,19 +414,40 @@ function M.model(data, previous)
     end
     groups[#groups + 1] = repo
   end
+  local function registered(place)
+    local tree = trees[place.path]
+    if tree and not tree.unavailable and tree.parent.id == place.repo then
+      return tree
+    end
+  end
+  local linked = {}
   for _, p in ipairs(data.items) do
     local tree = trees[catalog.roots[p.dir]]
     if p.assignment then
-      local assigned = trees[p.assignment.path]
-      if assigned and not assigned.unavailable and assigned.parent.id == p.assignment.repo then
+      local assigned = registered(p.assignment)
+      if assigned then
         tree = assigned
+        linked[#linked + 1] = p
       else
+        -- A report stands on its primary checkout. Without it, nothing links.
         p.assignment = nil
       end
     end
     if tree then
       Model.add(tree, p)
     end
+  end
+  -- Panes first. A link is never the reason a tab or a count exists.
+  for _, p in ipairs(linked) do
+    local home, also = trees[p.assignment.path], {}
+    for _, item in ipairs(p.assignment.related or {}) do
+      local tree = registered(item)
+      if tree and tree ~= home then
+        Model.link(tree, p)
+        also[#also + 1] = { id = tree.id, repo = tree.parent.name, name = tree.name }
+      end
+    end
+    p.also = also
   end
   local nav = Model.new(groups)
   nav.catalog, nav.known, nav.unknown = catalog, data.known, data.unknown
@@ -431,10 +556,21 @@ function M.assignment_source(opts)
   source(opts)
   local dir, _, fg = process(opts.session_id, { block_id = opts.origin })
   assert(dir and fg and fg.pid and fg.pid > 0 and fg.name, "Choose a running terminal program.")
-  return { dir = dir, pid = fg.pid, name = fg.name, assignment = State.assignment(opts.instance, opts.origin, fg) }
+  local place, aside, manual = placement(opts, opts.session_id, opts.origin, fg)
+  return {
+    dir = dir,
+    pid = fg.pid,
+    name = fg.name,
+    label = M.program(fg),
+    assignment = manual,
+    -- The agent's report, whether in use or set aside by the manual choice.
+    report = aside or (not manual and place) or nil,
+  }
 end
 
-function M.assign(opts, previous, tree)
+-- choice is a checkout, false for the terminal directory or "agent".
+function M.assign(opts, previous, choice)
+  local tree = type(choice) == "table" and choice or nil
   if tree then
     local verified, why = Git.verify(tree)
     assert(verified, why)
@@ -443,11 +579,59 @@ function M.assign(opts, previous, tree)
   if now.pid ~= previous.pid or now.name ~= previous.name or now.dir ~= previous.dir then
     error("The foreground program changed. Choose again.", 0)
   end
-  if not Model.same_assignment(previous.assignment, now.assignment) then
+  if
+    not Model.same_assignment(previous.assignment, now.assignment)
+    or not Model.same_assignment(previous.report, now.report)
+  then
     error("The pane assignment changed. Choose again.", 0)
   end
-  State.assign(opts.instance, opts.origin, now, tree)
-  return { block_id = opts.origin, assigned = tree ~= nil }
+  -- Once an agent has reported, staying with the terminal is a choice to keep.
+  local follow = choice == false and now.report ~= nil
+  State.assign(opts.instance, opts.origin, now, tree, follow)
+  return { block_id = opts.origin, assigned = tree ~= nil, pinned = follow or nil }
+end
+
+-- Bind the conversation behind a code to this pane's program and apply
+-- what it reported while it waited. The agent's own later reports find the
+-- pane through this record, never through focus.
+function M.pair(opts, previous, request)
+  local now = M.assignment_source(opts)
+  if now.pid ~= previous.pid or now.name ~= previous.name then
+    error("The foreground program changed. Pair again.", 0)
+  end
+  local live = State.pairing(request.tag)
+  if not live or live.state ~= "pending" or live.code ~= request.code then
+    error("That code is no longer waiting. Ask the agent to report again.", 0)
+  end
+  local fg = { pid = now.pid, name = now.name }
+  local same = M.resumes(opts.session_id, opts.origin, fg, request.tag)
+  if same == false then
+    error("This pane's program reports a different conversation. Check the code.", 0)
+  end
+  local at = os.time()
+  local record = {
+    instance = opts.instance,
+    pid = now.pid,
+    program = now.name,
+    agent = live.agent,
+    conv = request.tag,
+    resume = same or nil,
+    method = "paired",
+    at = at,
+  }
+  if live.primary then
+    record.primary, record.related = live.primary, live.related
+    record.expires = live.seconds and at + live.seconds or nil
+  end
+  State.save_report(opts.origin, record)
+  State.save_pairing(request.tag, { state = "paired", instance = opts.instance, block = opts.origin })
+  return {
+    block_id = opts.origin,
+    paired = true,
+    reported = live.primary ~= nil,
+    -- The user's earlier choice for this pane still decides where it shows.
+    manual = now.assignment ~= nil or nil,
+  }
 end
 
 -- Determine this while the caller is still connected. A CLI invoking the
@@ -479,7 +663,7 @@ local function check_app(opts)
 end
 
 local function assigned_to(opts, dest, fg)
-  local live = State.assignment(opts.instance, dest.block_id, fg)
+  local live = placement(opts, dest.session_id, dest.block_id, fg)
   return Model.same_assignment(dest.assignment, live)
 end
 

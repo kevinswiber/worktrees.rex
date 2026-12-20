@@ -50,6 +50,7 @@ local function request(task, opts)
     window_id = opts.window_id,
     client = opts.client,
     discover = opts.discover,
+    agents = opts.agents,
     completions = opts.completions,
     picker = opts.picker,
     repos = opts.repos,

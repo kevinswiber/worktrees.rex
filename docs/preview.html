@@ -313,12 +313,33 @@ function M.status(p)
   return label
 end
 
--- An agent can be replaced in the same pane and the same checkout.
+-- The checkouts an agent reported besides its primary one, in order.
+local function related(a)
+  local paths = {}
+  for i, item in ipairs(a.related or {}) do
+    paths[i] = item.repo .. "\0" .. item.path
+  end
+  return table.concat(paths, "\0")
+end
+
+-- An agent can be replaced in the same pane and the same checkout. A report
+-- and a manual choice for the same checkout are still different placements.
 function M.same_assignment(a, b)
   if not a or not b then
     return a == b
   end
-  return a.repo == b.repo and a.path == b.path and a.pid == b.pid and a.program == b.program
+  return a.repo == b.repo
+    and a.path == b.path
+    and a.pid == b.pid
+    and a.program == b.program
+    and a.source == b.source
+    and a.follow == b.follow
+    and related(a) == related(b)
+end
+
+-- Rescan Git when a pane's placement changes, even in the same directory.
+function M.placement_key(a)
+  return (a.source or "") .. "\0" .. a.path .. "\0" .. related(a)
 end
 
 function M.add(tree, p)
@@ -347,6 +368,24 @@ function M.add(tree, p)
   tab.children[#tab.children + 1] = p
 end
 
+-- A second way to reach a pane that lives under another checkout. Links stay
+-- out of children, so no count, default target or Next stop sees them twice.
+function M.link(tree, p)
+  tree.links = tree.links or {}
+  tree.links[#tree.links + 1] = {
+    kind = "link",
+    id = "link:" .. p.block_id .. ":" .. tree.id,
+    pane = p,
+    name = p.name,
+    session = p.session,
+    children = {},
+  }
+end
+
+function M.links(n)
+  return n.links or {}
+end
+
 -- One pane can report a parent and several child tasks. Count that pane at most once.
 local function aggregate(n, parent, index, nav)
   n.parent = parent
@@ -365,6 +404,11 @@ local function aggregate(n, parent, index, nav)
   end
   n.target, n.current, n.state = nil, false, "closed"
   n.panes, n.waiting, n.running, n.completed = 0, 0, 0, 0
+  for _, link in ipairs(M.links(n)) do
+    link.parent, link.target, link.current = n, link.pane, false
+    link.state, link.panes, link.waiting, link.running, link.completed = "open", 0, 0, 0, 0
+    index[link.id] = link
+  end
   for _, child in ipairs(n.children) do
     aggregate(child, n, index, nav)
     n.panes = n.panes + child.panes
@@ -407,6 +451,9 @@ function M.repo(n)
 end
 
 function M.expandable(n)
+  if #M.links(n) > 0 then
+    return true
+  end
   return #n.children > 0 and not (n.kind == "tab" and #n.children == 1)
 end
 
@@ -422,6 +469,15 @@ local function matches(n, query)
     .. M.summary(n)
     .. " "
     .. (n.program or "")
+    .. " "
+    .. (n.assignment and n.assignment.agent or "")
+  if n.kind == "link" then
+    -- Find a linked agent by its own name or by the checkout it works from.
+    local p = n.target
+    local home = M.tree(p)
+    text = text .. " " .. (p.program or "") .. " " .. (p.assignment and p.assignment.agent or "")
+    text = text .. " " .. home.parent.name .. " " .. home.name
+  end
   return text:lower():find(query, 1, true) ~= nil
 end
 
@@ -433,11 +489,14 @@ function Nav:rows_for(query)
     rows[at] = n
     local expand = M.expandable(n) and self.open[n.id]
     if query ~= "" then
-      expand = #n.children > 0
+      expand = #n.children > 0 or #M.links(n) > 0
     end
     if expand then
       for _, child in ipairs(n.children) do
         append(child, pass)
+      end
+      for _, link in ipairs(M.links(n)) do
+        append(link, pass)
       end
     end
     if not pass and #rows == at then
@@ -614,7 +673,10 @@ end
 local function reveal_next(self, field)
   local selected = self:selected()
   local anchor = self.current
-  if selected and (selected.kind == "pane" or (selected.kind == "tab" and #selected.children == 1)) then
+  if
+    selected
+    and (selected.kind == "pane" or selected.kind == "link" or (selected.kind == "tab" and #selected.children == 1))
+  then
     anchor = selected.target
   end
   local next_item = after(self, anchor and anchor.block_id, field)
@@ -1166,7 +1228,7 @@ function M.new()
   local id = 0
   local function pane(t, win, name, state, detail, current)
     id = id + 1
-    Model.add(t, {
+    local p = {
       session = t.name,
       session_id = t.id,
       window = win,
@@ -1179,7 +1241,9 @@ function M.new()
       current = current,
       focused = current,
       active = current,
-    })
+    }
+    Model.add(t, p)
+    return p
   end
   local c = repo("clutch.rex")
   local main = tree(c, "main", "4855d1b7", "Check Lua API stubs")
@@ -1195,16 +1259,17 @@ function M.new()
   pane(plugin, "Shell", "fish", "idle")
   local ui = tree(c, "fix/viewer-focus", "6f639cc2", "Keep focus on the invoking client")
   pane(ui, "Viewer", "Claude", "working", "Checking navigation on reopen")
-  tree(c, "chore/ci-matrix", "12f7348f", "Split Windows config checks")
+  local ci = tree(c, "chore/ci-matrix", "12f7348f", "Split Windows config checks")
   local s = repo("session-names.rex")
   pane(tree(s, "main", "bd39c0a0", "Remember the first directory"), "Terminal", "fish", "idle")
-  pane(
-    tree(s, "feat/remote-projects", "be7a0064", "Recheck the remote connection"),
-    "Agent",
-    "Codex",
-    "working",
-    "Verifying the session host"
-  )
+  local remote = tree(s, "feat/remote-projects", "be7a0064", "Recheck the remote connection")
+  local agent = pane(remote, "Agent", "Codex", "working", "Verifying the session host")
+  -- This agent started in the main checkout and reported two others. Its
+  -- pane sits under the first and the second shows a link to it.
+  agent.dir = s.path
+  agent.assignment = { source = "agent", agent = "codex", at = os.time() - 240, path = remote.path, repo = s.id }
+  agent.also = { { id = ci.id, repo = c.name, name = ci.name } }
+  Model.link(ci, agent)
   local ws = repo("workspaces.rex")
   tree(ws, "main", "b63aee61", "Read isolated history")
   pane(
@@ -1428,6 +1493,11 @@ function App:open(n, here)
   if n.kind == "repo" then
     self.nav:fold("toggle")
     return
+  end
+  if n.kind == "link" then
+    -- Enter follows the link to the pane under its own checkout. t and s
+    -- keep their meaning for the checkout that shows the link.
+    n = here == nil and n.target or Model.tree(n)
   end
   local t = Model.tree(n)
   if t.unavailable then
@@ -1757,7 +1827,7 @@ local colors = {
   open = "soft",
   closed = "muted",
 }
-local indent = { repo = 0, tree = 1, tab = 2, pane = 3 }
+local indent = { repo = 0, tree = 1, tab = 2, pane = 3, link = 2 }
 
 local function tone(n)
   if n.state == "working" and n.waiting > 0 then
@@ -1768,6 +1838,54 @@ end
 
 local function count(n, label)
   return n .. " " .. label .. (n == 1 and "" or "s")
+end
+
+local function ago(at)
+  local seconds = at and os.time() - at
+  if not seconds or seconds < 0 then
+    return ""
+  elseif seconds < 90 then
+    return " just now"
+  elseif seconds < 5400 then
+    return " " .. math.floor(seconds / 60 + 0.5) .. "m ago"
+  elseif seconds < 129600 then
+    return " " .. math.floor(seconds / 3600 + 0.5) .. "h ago"
+  end
+  return " " .. math.floor(seconds / 86400 + 0.5) .. "d ago"
+end
+
+-- The checkout a linked pane lives under.
+local function home(p)
+  local t = Model.tree(p)
+  return t.parent.name .. " / " .. t.name, t.parent.name
+end
+
+-- The name an agent gave itself, else what Rex knows about the program.
+local function agent(p)
+  return p.assignment and p.assignment.agent or p.program or p.name
+end
+
+-- Say how a pane came to sit outside its terminal directory. From a link,
+-- name the checkout that holds the pane instead.
+local function placed(p, link)
+  local a = p.assignment
+  if link then
+    return "↗ " .. agent(p) .. " works from " .. home(p)
+  elseif a and a.source == "agent" then
+    return "↗ Reported by " .. agent(p) .. ago(a.at) .. " · Terminal " .. Text.short(p.dir)
+  elseif a then
+    return "↗ Assigned · Terminal " .. Text.short(p.dir)
+  end
+end
+
+local function also(p)
+  local names = {}
+  for i, item in ipairs(p.also or {}) do
+    names[i] = item.repo .. " / " .. item.name
+  end
+  if #names > 0 then
+    return "Also in " .. table.concat(names, ", ")
+  end
 end
 
 local function header(app, width)
@@ -1803,7 +1921,12 @@ local function header(app, width)
   return l
 end
 
-local function note(n, room)
+local note
+function note(n, room)
+  if n.kind == "link" then
+    -- Show the pane's state without adding it to this checkout's totals.
+    return note(n.target, room)
+  end
   if n.unavailable then
     return n.prunable and "Missing" or "Unavailable", "rose"
   end
@@ -1856,6 +1979,10 @@ local function note(n, room)
   end
   if n.kind == "tree" then
     if not n.target then
+      local links = #Model.links(n)
+      if links > 0 then
+        return "↗ " .. count(links, "agent"), "iris"
+      end
       return "On disk", "muted"
     end
     return count(#n.children, "tab"), "muted"
@@ -1882,8 +2009,10 @@ local function row(nav, n, width, selected, plain, create)
     arrow = n.main and "⌂ " or "○ "
   elseif n.kind == "tab" then
     arrow = "─ "
+  elseif n.kind == "link" then
+    arrow = "↗ "
   end
-  l:put(arrow, n.kind == "repo" and "iris" or "muted")
+  l:put(arrow, (n.kind == "repo" or n.kind == "link") and "iris" or "muted")
   local badge, fg = note(n, l.left)
   local mark = n.current and (n.kind == "tree" or n.kind == "pane") and " ‹" or ""
   local extra = Text.width(mark .. badge) + 3
@@ -1900,8 +2029,17 @@ local function row(nav, n, width, selected, plain, create)
   if n.kind == "tab" and n.parent.multi then
     label = n.session .. " / " .. n.name
   end
-  if n.target and n.target.assignment and (n.kind == "pane" or (n.kind == "tab" and n.panes == 1)) then
+  if n.kind == "link" then
+    local p = n.target
+    local full, short = home(p)
+    label = agent(p) .. " · "
+    label = label .. (Text.width(label .. full) <= l.left - extra and full or short)
+  elseif n.target and n.target.assignment and (n.kind == "pane" or (n.kind == "tab" and n.panes == 1)) then
     label = "↗ " .. label
+    local links = #(n.target.also or {})
+    if links > 0 then
+      label = label .. " +" .. links
+    end
   end
   l:put(label, color, selected or n.kind == "repo", l.left - extra):put(mark, "leaf", true)
   local button
@@ -1941,9 +2079,28 @@ local function inspector(app, n, width, height)
       rest = rest:sub(#head + 1)
     end
   end
+  local link = n and n.kind == "link"
   local function assignment(p)
-    if p.assignment then
-      wrap("↗ Assigned · Terminal " .. Text.short(p.dir), "iris", 2)
+    local text = placed(p, link)
+    if text then
+      wrap(text, "iris", 2)
+    end
+    local more = not link and also(p)
+    if more then
+      wrap(more, "iris", 2)
+    end
+  end
+  -- Agents that also work here while their pane lives under another checkout.
+  local function visitors(tree, heading)
+    local links = Model.links(tree)
+    if heading and #links > 0 and #out < height - 3 then
+      section("ALSO HERE", count(#links, "agent"))
+    end
+    for _, item in ipairs(links) do
+      if #out >= height - 1 then
+        break
+      end
+      wrap(placed(item.target, true), "iris", 1)
     end
   end
   local repo = Model.repo(n)
@@ -1963,6 +2120,9 @@ local function inspector(app, n, width, height)
       add():put(p.session, "soft"):put(" / ", "muted"):put(p.window, "soft")
     else
       add():put(t.unavailable or "Enter opens a tab here", "soft")
+    end
+    if not link then
+      visitors(t)
     end
     add():put(Text.short(t.path), "soft")
     local info = t.info or {}
@@ -2004,12 +2164,19 @@ local function inspector(app, n, width, height)
     end
     if n.target then
       local p = n.target
-      section("REX", count(#t.children, "tab") .. "  ·  " .. count(t.panes, "pane"))
+      if link then
+        section("LINKED AGENT", "Enter goes there")
+      else
+        section("REX", count(#t.children, "tab") .. "  ·  " .. count(t.panes, "pane"))
+      end
       add():put(p.session, "ink", true):put("  /  ", "muted"):put(p.window, "soft")
       add():put("● ", tone(p)):put(Model.status(p), tone(p), true):put("   " .. (p.program or p.name), "soft")
       assignment(p)
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - #out)))
+      end
+      if not link then
+        visitors(t, true)
       end
     elseif t.unavailable then
       section("REX")
@@ -2025,6 +2192,7 @@ local function inspector(app, n, width, height)
         other = "s opens " .. count(#windows, "configured tab") .. " in a session."
       end
       add():put(other, "muted")
+      visitors(t, true)
     end
     if not t.unavailable and #out < height - 2 then
       local files = info.files
@@ -2167,6 +2335,7 @@ local function sheet(app, w, h)
     add("Click", "Select, again opens")
     add("q", "Close browser")
     add("‹", "Current checkout")
+    add("↗", "Assigned or linked agent")
     app.help_pages = math.ceil(#rows / h)
     app.help_page = math.min(app.help_page or 1, app.help_pages)
     local offset = (app.help_page - 1) * h
@@ -2319,8 +2488,15 @@ function M.frame(app, width, height)
       -- Surface the question or result while moving through the narrow sidebar.
       -- The full path, checkout and program remain available with i.
       info:put(p.detail, tone(p), true, info.left - 1)
-    elseif not wide and not app.details and p and p.assignment and t then
-      info:put("↗ Assigned · Terminal ", "iris"):put(Text.short(p.dir), "soft")
+    elseif not wide and not app.details and p and t and (p.assignment or active.kind == "link") then
+      -- Lead with what the row cannot show: where the pane really is.
+      local text = placed(p, active.kind == "link")
+      local _, stop = text:find(" · Terminal ", 1, true)
+      if stop then
+        info:put(text:sub(1, stop), "iris"):put(text:sub(stop + 1), "soft")
+      else
+        info:put(text, "iris")
+      end
     else
       info:put(place, "soft", false, info.left - Text.width(index) - 1):right(index, "muted")
     end

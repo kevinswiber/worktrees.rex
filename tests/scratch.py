@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Server:
-    def __init__(self, config="return\n"):
+    def __init__(self, config="return\n", restore=False):
+        # Program resume records need a server that saves its sessions.
+        self.restore = restore
         self.tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="grove.")
         self.root = root = Path(self.tmp.name)
         self.rex = os.path.abspath(os.environ.get("TEST_REX") or shutil.which("rex"))
@@ -56,9 +58,8 @@ class Server:
         scope = ("-s", kwargs["session_id"]) if kwargs.get("session_id") else ()
         return json.loads(self.call("api", "call", *scope, method, json.dumps(kwargs)))
 
-    def __enter__(self):
-        self.log = self.root / "server.log"
-        with self.log.open("w") as out:
+    def launch(self):
+        with self.log.open("a") as out:
             self.proc = subprocess.Popen(
                 [
                     self.rex,
@@ -68,7 +69,7 @@ class Server:
                     self.sock,
                     "--state-dir",
                     str(self.root / "server"),
-                    "--restore=false",
+                    "--restore=" + ("true" if self.restore else "false"),
                     "--config",
                     str(self.config),
                 ],
@@ -78,19 +79,15 @@ class Server:
                 stdout=out,
                 stderr=subprocess.STDOUT,
             )
-        try:
-            for _ in range(80):
-                if self.proc.poll() is not None:
-                    break
-                if self.call("api", "call", "server.status", check=False):
-                    return self
-                time.sleep(0.04)
-            raise RuntimeError(self.log.read_text())
-        except Exception:
-            self.__exit__(None, None, None)
-            raise
+        for _ in range(80):
+            if self.proc.poll() is not None:
+                break
+            if self.call("api", "call", "server.status", check=False):
+                return
+            time.sleep(0.04)
+        raise RuntimeError(self.log.read_text())
 
-    def __exit__(self, *_):
+    def stop(self):
         if self.proc.poll() is None:
             try:
                 self.call("api", "call", "server.stop", check=False, timeout=3)
@@ -98,4 +95,21 @@ class Server:
             except subprocess.TimeoutExpired:
                 self.proc.terminate()
                 self.proc.wait(5)
+
+    def restart(self):
+        """The same state directory under a new server process."""
+        self.stop()
+        self.launch()
+
+    def __enter__(self):
+        self.log = self.root / "server.log"
+        try:
+            self.launch()
+            return self
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
+
+    def __exit__(self, *_):
+        self.stop()
         self.tmp.cleanup()

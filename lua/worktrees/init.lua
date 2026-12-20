@@ -55,6 +55,7 @@ local function context(config, ctx)
     client = ctx.client_id,
     repos = config.repos,
     discover = config.discover,
+    agents = config.agents,
     split = config.split,
     windows = config.windows,
     create = config.create,
@@ -120,9 +121,19 @@ local function assign(config, ctx)
   local program = Host.assignment_source(opts)
   opts.picker = true
   local nav = Host.model(Worker.call("scan", opts))
-  local tree = Picker.assignment(nav, program, opts.discover ~= false)
-  if tree ~= nil then
-    return Host.assign(opts, program, tree or nil)
+  local choice = Picker.assignment(nav, program, opts.discover ~= false)
+  if choice ~= nil then
+    return Host.assign(opts, program, choice)
+  end
+end
+
+-- Focus proves which pane the user means. The code proves which agent.
+local function pair(config, ctx)
+  local opts = context(config, ctx)
+  local program = Host.assignment_source(opts)
+  local request = Picker.pair(program, State.requests())
+  if request then
+    return Host.pair(opts, program, request)
   end
 end
 
@@ -131,10 +142,11 @@ local function jump(config, ctx, args)
   local nav = Host.model(Worker.call("scan", opts))
   local selected
   if args.path then
-    selected = nav.index["tree:" .. args.path]
-    if not selected then
+    local tree = nav.index["tree:" .. args.path]
+    if not tree then
       error("No worktree at that path in this list.", 0)
     end
+    selected = { tree = tree, pane = tree.target }
   else
     local items, choices = {}, {}
     for _, repo in ipairs(nav.repos) do
@@ -145,7 +157,7 @@ local function jump(config, ctx, args)
             detail = tree.target.session .. " · " .. Model.summary(tree)
           end
           local key = "tree-" .. (#items + 1)
-          choices[key] = tree
+          choices[key] = { tree = tree, pane = tree.target }
           items[#items + 1] = {
             id = key,
             title = Text.clean(repo.name .. "  /  " .. tree.name),
@@ -153,6 +165,14 @@ local function jump(config, ctx, args)
             subtitle = Text.clean(Text.short(tree.path)),
             detail = Text.clean(detail),
           }
+          -- An agent that reported this checkout from a pane under another one.
+          for _, link in ipairs(Model.links(tree)) do
+            local row = Picker.link_row(repo, tree, link)
+            row.id = "link-" .. (#items + 1)
+            row.detail = Text.clean(link.target.session .. " · " .. Model.summary(link.target))
+            choices[row.id] = { tree = Model.tree(link.target), pane = link.target }
+            items[#items + 1] = row
+          end
         end
       end
     end
@@ -172,8 +192,7 @@ local function jump(config, ctx, args)
     end
     selected = choices[id]
   end
-  local tree = assert(selected)
-  local p = tree.target
+  local tree, p = assert(selected).tree, selected.pane
   opts.selected = {
     id = tree.id,
     kind = "tree",
@@ -334,9 +353,24 @@ function M.setup(opts)
       return pick(opts, ctx, opened)
     end,
   })
+  local function pairing()
+    rex.action({
+      name = "worktrees_pair",
+      title = "Pair Agent with Pane…",
+      category = "Worktrees",
+      description = "Link the agent in this pane to the code it showed, so it can report its worktrees.",
+      keywords = "agent codex claude pair link report worktree identity",
+      run = function(ctx)
+        return pair(opts, ctx)
+      end,
+    })
+  end
   if opts.picker_only then
     if opts.key then
       rex.bind(opts.key, "worktrees_pick")
+    end
+    if opts.agents == true then
+      pairing()
     end
     return
   end
@@ -371,6 +405,9 @@ function M.setup(opts)
       return assign(opts, ctx)
     end,
   })
+  if opts.agents ~= false then
+    pairing()
+  end
   local switch = navigation(opts)
   rex.action({
     name = "worktrees_next",
