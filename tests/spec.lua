@@ -287,6 +287,50 @@ eq(empty:waiting_after(empty.current.block_id), nil)
 eq(empty:waiting_after("outside").name, "nvim")
 empty:next_waiting()
 eq(empty:selected().name, "nvim")
+-- Navigation through results and questions shares one return point. A
+-- preview does not move focus or mark the highlighted result as reviewed.
+do
+  local browser = App.new({ demo = true })
+  local live = browser.nav
+  local origin = live.current
+  eq(live.completed, 2)
+  key(browser, "D")
+  eq(live.completed, 2) -- A checkout is not an individual result.
+  key(browser, "d")
+  eq(live:selected().name, "Tests")
+  eq(live.current, origin)
+  eq(live.waiting, 2)
+  assert(frame(browser, 46, 18):find("D Dismiss", 1, true))
+  assert(frame(browser, 110, 24):find("Done · New", 1, true))
+  key(browser, "d")
+  eq(live:selected().name, "Build")
+  eq(live.completed, 2)
+  key(browser, "D")
+  eq(live.completed, 1)
+  eq(live.current, origin)
+  eq(live.waiting, 2)
+  key(browser, "]")
+  eq(live.current.name, "Claude")
+  key(browser, "m")
+  eq(live.current.name, "luajit")
+  eq(live.completed, 0)
+  key(browser, "m")
+  eq(live.current.name, "luajit")
+  key(browser, "[")
+  eq(live.current, origin)
+  key(browser, "d")
+  eq(browser.message, "No new completions")
+  local other = App.new({ demo = true })
+  key(other, "d")
+  local update_done = App.new({ demo = true }).nav
+  update_done:completed_after("missing").completion = "newer"
+  other:update(update_done, true)
+  assert(other.replaced)
+  key(other, "D")
+  assert(other.message:find("Selection changed", 1, true))
+  eq(other.nav.completed, 2)
+end
+
 local trail = App.new({ demo = true })
 key(trail, "]")
 eq(trail.nav.current.name, "Claude")

@@ -176,6 +176,245 @@ fallback if [Rex exposes pending questions directly](https://discord.com/channel
 The [attention test](../tests/attention.py) exercises both title frames,
 a cleared request, live refresh, Next and Return on an isolated Rex server.
 
+## 10. Keep a separate list of completed panes · Trial
+
+A question can stop a task. A finished task can wait. Keep `!`, Tab and
+**Next Waiting Agent** for questions and errors. Opt in with `done_key`
+or `completions = true`. In the tree, `d` previews the next result and
+`D` dismisses the selected pane’s result. **Next Completed Task** jumps
+directly. Both shortcuts share the same return point. Cycling through
+pending panes works across folded groups without adding a filter mode.
+
+Rex’s [program status](https://www.superlogical.com/rex/docs/build/program-status)
+records include `state` and `updated_at`. The API we tested on stable 1.0.1
+and snapshot 3416 gives no [read receipt](https://discord.com/channels/1546797889009881158/1573121171795349535).
+A tab can keep a focused pane even when nobody is looking at it. Treating
+focus as a read receipt would silently hide some results.
+
+A **● Done** dot means the pane has a timestamped result still to review
+in Worktrees. On first use this includes existing results. A pane with
+several finished tasks gets one stop. Show a fresh report in the inspector.
+An active, blocked or failed task in the same pane takes priority. Store
+the exact set of Done timestamps when the user opens that result from the
+tree, jumps to it or explicitly dismisses it. A shortcut counts once Rex
+focuses the block and queues selection for the client. There is no delivery
+confirmation from the app. Recheck the result before acting. A new report
+can then bring back the dot, while clearing an old one cannot.
+
+Each pane has its own private file, shared by clients using the same state
+directory. Files contain only timestamps. A missing or unreadable file can
+show a result again. No viewer changes Rex notifications. If Rex exposes
+native read state, revisit the first-run behavior and visits outside
+Worktrees. The [completion tests](../tests/completions.py) exercise repeated
+reports, multiple tasks, dismissal and return on an isolated server.
+
+## 11. Show the selected tab before focusing its pane · Trial
+
+Rex can [focus a pane on the server while the app still shows the previous tab](https://discord.com/channels/1546797889009881158/1564508870465036289).
+Closing the tree then reveals the previous terminal. Opening it again can put a
+new floating layer in the hidden tab. A successful server call alone cannot
+tell us which tab the user sees.
+
+On a key or palette invocation, queue the browser’s tab on the initiating app.
+Keep one browser per tab and the bounded focus check from decision 8. For
+Enter across tabs, ask that app to [select the destination](https://www.superlogical.com/rex/docs/reference/mac-actions#action-session-select)
+with [`client.perform`](https://www.superlogical.com/rex/docs/reference/api#clientperform).
+This step comes first because [the app can restore a remembered split](https://discord.com/channels/1546797889009881158/1577864785599398031).
+Check the destination again, focus the exact block and read back the active
+window and focused block before closing. A switch between splits in the same
+tab needs only the server.
+
+This costs an app round trip and requires Remote Control for an app’s
+cross-tab switch from the floating terminal. On refusal, keep the browser
+open and recommend Quick Switch. Create a new tab in the background so a
+refusal leaves the browser focused and a retry can reuse the tab. The native
+actions can queue selection directly. The [tab tests](../tests/visible_tab.py)
+use a real Rex server and script the app response. The server readback cannot
+confirm what the app rendered. Revisit this if Rex offers one client action
+that selects an exact block and confirms it is visible.
+
+## 12. Let a running agent belong to another checkout · Trial
+
+Two agents can start in the same directory and work on different repositories.
+Rex exposes a foreground directory and program status. Neither identifies every
+checkout an agent edits. Tab names can be renamed or duplicated. Guessing from
+a title, a transcript or recent file changes could send another pane to the
+wrong project.
+
+Keep directory discovery as the default. **Assign Pane to Worktree…** gives
+one running program an explicit checkout. Accept a listed checkout or, when
+discovery is enabled, a path resolved through Git. Recheck the source pane,
+program and destination before saving. Reuse this placement in the tree,
+pickers, branch creation and agent navigation. Show **↗** and the actual
+directory so the difference is visible. **Follow terminal directory** clears
+the assignment. No command is sent to the terminal.
+
+The browser and actions run in separate processes. Share one private file per
+block and require the same server instance, process ID and program name. Check
+the repository and checkout against the current Git inventory. An assignment
+can resume when the original program returns to the foreground. It cannot
+follow a task across agent restarts. The [assignment tests](../tests/assignment.py)
+exercise two programs in one directory, a different repository, a missing
+checkout, a stale menu and a replacement program. Decision 13 adds reports
+from the agent itself. Manual assignment stays, and it wins.
+
+## 13. Let agents report their checkouts · Trial
+
+A manual assignment depends on the user noticing that an agent moved. The
+agent already knows. One task can also change two repositories, and a single
+assignment has room for one.
+
+Ship [`bin/worktrees-report`](../bin/worktrees-report), a small command any
+agent or script can call. `set` names one primary checkout and up to eight
+related ones and replaces the previous report. `show` prints the pane, the
+report and whether the tree uses it. `clear` removes it. Each path is
+resolved through Git and must be a registered, available worktree of its
+repository. The command writes one private file. It sends nothing to the
+terminal and changes no directory, Git state, focus or layout.
+
+A manual choice always wins. A report for a pinned pane is saved and stays
+hidden. With a report present, **Follow terminal directory** becomes a pin
+too, so the user can refuse a report without assigning a checkout. The
+assignment menu then names the report, such as **Follow codex’s report**,
+to hand placement back.
+
+A report has no timer by default. It ends with the program and conversation
+that made it, as [decision 14](#14-identify-the-pane-from-evidence-rex-can-check--trial)
+describes. `--for 2h` adds an expiry for work with a known end. The primary
+must still be a registered worktree on every refresh. A missing primary
+sets the whole report aside. A missing related checkout drops only its link.
+
+Reports are honored by default because writing one takes an explicit
+command. Set `agents = false` to ignore them. Installing the plugin adds
+nothing to any agent’s configuration. The [skill](../skills/worktrees-report/SKILL.md)
+and the command are opt-in links the user creates and can delete. The
+command is a `rex do` script over the plugin’s own Lua modules. It needs no
+background service, native helper or key binding.
+
+The cost is that an agent has to call it, and a sandboxed agent needs
+permission to reach Rex’s local socket. An agent that forgets to clear
+leaves a report until its program ends. Move to a Rex API if programs can
+[report metadata for their own pane](https://www.superlogical.com/rex/docs/build/program-status)
+beyond status. The [reporting tests](../tests/reporting.py) run the real
+command against isolated Rex servers with a stand-in agent program. In a
+separate hands-on check, a headless Claude Code 2.1.353 with the skill
+reported the two checkouts it edited, left out one it only read and cleared
+the report when it finished. A read-only task produced no report. A Codex
+0.179.0 with the skill in its project reported in one of two tasks that did
+not mention reporting. The quick two-file edit went unreported. When the
+command asked for pairing, Codex passed the code on once and kept working.
+It cleared the report when told the work was over.
+
+## 14. Identify the pane from evidence Rex can check · Trial
+
+A report is only useful on the right pane. A
+[shared Codex daemon](https://discord.com/channels/1546797889009881158/1566880967162069044)
+can run tools with the environment and directory of whichever pane started
+it.
+By default Codex 0.179.0 runs each tool call under that daemon, a child of
+no pane. The call had `CODEX_THREAD_ID`, the conversation’s directory and
+the daemon’s `PATH`. `REX_BLOCK` and `REX_SERVER` were absent. A wrong guess
+moves another agent’s pane, so a missing or ambiguous identity changes
+nothing.
+
+| Signal | Use | Why |
+| --- | --- | --- |
+| `REX_BLOCK`, `REX_SESSION`, `rex whoami` | Never. The command unsets them. | Inherited from the pane that started a daemon, or missing. |
+| Terminal directory | Never | Two agents can start in one directory. |
+| Focus | Never for a report | The user is often in another tab. |
+| Titles, transcripts, terminal output | Never | Private, and they can be imitated. |
+| Process tree | First | The caller descends from one pane’s foreground process. |
+| [Resume record](https://www.superlogical.com/rex/docs/build/program-resume) | Second | The pane’s program told Rex which conversation it runs. |
+| Pairing code | Last | The user confirms the pane once. |
+
+**Process tree.** Claude Code runs tools as its own children, and so does
+any script. The command walks its parents and looks for exactly one pane
+whose foreground process is among them. It refuses when two agents sit on
+the way up, or when a second copy of the pane’s program does. A headless
+child agent cannot speak for the agent that started it. It refuses at a
+shell prompt, where no program stays in the pane. Only `claude` and `codex`
+are known by name. Any other program is a wrapper, so an agent it starts
+reports for its pane.
+
+**Resume record.** A caller outside every pane needs a conversation ID. It
+comes from `--id`, or from `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`.
+If exactly one pane’s foreground program published a resume record naming
+that ID, that pane is the one. Two matches identify none. Neither does one
+match while Rex cannot read every session, because another match could be
+out of sight. Rex accepts these records only with session restore enabled.
+
+**Pairing.** Otherwise `set` saves the report under a four-character code
+and exits with 2. The user focuses the agent’s pane, runs **Pair Agent with
+Pane…** and picks the code. The action checks the focused pane and its
+program again and refuses a pane whose resume record names another
+conversation. Codes last 15 minutes. Later calls from that conversation
+need no code while the same process stays in the pane and names no other
+conversation.
+
+A report is tied to the server instance, the foreground process and its
+name. It ends when that process ends. It returns after a restart of the
+program or the Rex server only when the program now in the pane publishes a
+resume record for the same conversation. When Rex confirmed the
+conversation at report time, or the user paired it, a record naming a
+different one ends the report in the same process. The earlier conversation
+can then no longer set or clear what that pane shows.
+
+Stored files hold a 14-digit tag derived from the conversation ID. The ID,
+the resume command and its arguments are never written or printed. The tag
+is a short checksum for matching, and it protects nothing by itself. All
+files are owner-only. These checks prevent mistakes between cooperating
+agents. Any program running as the user can call the command, and one that
+knows another conversation’s ID can report for it. A hostile local program
+could already write the files.
+
+The cost is one manual step for an agent behind a daemon without resume
+records. Without those records Worktrees also cannot see a conversation
+change inside one process, so that report lasts until the process ends or
+the agent clears it. Retire pairing if Rex can tell a caller which pane it
+serves without trusting the environment. The [reporting tests](../tests/reporting.py)
+cover two agents in one directory, callers outside every pane, nested
+agents, ambiguous records, stale codes, a replaced program and a server
+restart. A real Claude Code session identified its pane by process tree and
+by resume record.
+
+A hands-on check with Codex 0.179.0 on an isolated Rex server matched the
+design. Two default sessions started from one directory were unidentified,
+each got its own code, and each report landed on its own pane after
+pairing. Later calls needed no code. After `/new` the new conversation was
+unidentified again, and the earlier report stayed until the new one paired.
+After exit and `codex resume` the report did not return and Codex had to
+pair again. With `--no-daemon`, tools ran under the pane and the process
+tree identified it. A `codex exec` child was refused as nested. Codex
+[publishes no resume record yet](https://www.superlogical.com/rex/docs/features/session-restore#programs-that-resume),
+so that path stays covered by the stand-in program only. The pairing action
+ran with a scripted pick, not the native menu.
+
+## 15. Show a related checkout as a link · Trial
+
+A pane placed under two checkouts counts twice. In the first prototype,
+inserting it twice doubled the waiting and Done totals.
+
+Keep the pane once, under its primary checkout. Each related checkout gets
+a link row such as `↗ codex · session-names.rex`. A link shows the pane’s
+status and counts nothing. **Next**, **Done** and **Return** visit the pane
+once. `!` and `d` reveal the pane itself. Enter on a link goes to that exact
+pane. `t` and `s` on a link act on the checkout that shows it, so Open and
+Resume there work as before. The checkout row shows **↗ 1 agent**, and the
+pane’s own row shows **+1** for its links.
+
+The native pickers add one row per link, labeled **Linked agent**. The
+related checkout keeps its own row with its usual Resume or Open choice. In
+a narrow sidebar the link fits one line and the info line names where the
+agent works from. The inspector shows the agent, its home checkout and its
+status under **LINKED AGENT**, and a checkout lists its visitors under
+**ALSO HERE**.
+
+The cost is a new row kind, and a link is navigation only. A related
+checkout with a link and no pane of its own still says Open. Revisit this
+if several links per checkout crowd the tree, or if people expect a link
+to count toward waiting totals. The [model spec](../tests/report_spec.lua)
+and the reporting tests check counts, stops and both routes to the pane.
+
 ## What would change the decision
 
 Try **Worktrees…** with one existing split, two tabs for the same checkout,

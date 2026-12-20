@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Tell Worktrees which checkouts a long-running program works in.
+# Works for any agent or script. Changes no directory, Git state or focus.
+set -eu
+usage() {
+  printf '%s\n' \
+    'worktrees-report set DIR [--also DIR]... [--for 2h]   Report or replace the checkouts in use.' \
+    'worktrees-report show                                 Show the pane, the report and whether it is in use.' \
+    'worktrees-report clear                                Remove the report. A pairing stays.' \
+    'worktrees-report pair                                 Ask for a pairing code without reporting.' \
+    'worktrees-report unpair                               Forget the report and the pairing.' \
+    '' \
+    'DIR is any directory inside a Git checkout. The first is the primary one.' \
+    'Options: --json  --id CONVERSATION  --agent NAME' \
+    'Exit: 0 done, 2 no pane identified, 3 bad argument, 4 Rex unavailable.' \
+    'Run it from the program that stays in the pane. A manual assignment always wins.'
+}
+die() {
+  printf 'worktrees-report: %s\n' "$1" >&2
+  exit "${2:-3}"
+}
+
+# A link in ~/.local/bin still has to find the plugin next to the real file.
+self=$0
+while [[ -L $self ]]; do
+  dir=$(cd -P "$(dirname "$self")" && pwd)
+  self=$(readlink "$self")
+  [[ $self == /* ]] || self=$dir/$self
+done
+here=$(cd -P "$(dirname "$self")" && pwd)
+
+command=${1:-}
+case $command in
+  set | show | clear | pair | unpair) shift ;;
+  -h | --help | help) usage; exit 0 ;;
+  *) usage >&2; exit 3 ;;
+esac
+
+sep=$'\037'
+primary='' related='' id='' agent='' duration='' json=''
+value() {
+  [[ $# -ge 2 ]] || die "$1 needs a value."
+  [[ $2 != *"$sep"* && $2 != *$'\n'* ]] || die 'Unsupported character in an argument.'
+}
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --also | --related) value "$@"; related=${related:+$related$sep}$2; shift 2 ;;
+    --id) value "$@"; id=$2; shift 2 ;;
+    --agent) value "$@"; agent=$2; shift 2 ;;
+    --for) value "$@"; duration=$2; shift 2 ;;
+    --json) json=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    -*) die "Unknown option $1." ;;
+    *)
+      [[ $command == set && -z $primary ]] || die 'Expected one primary directory. Use --also for the others.'
+      value DIR "$1"
+      primary=$1
+      shift
+      ;;
+  esac
+done
+if [[ $command == set ]]; then
+  [[ -n $primary ]] || die 'Name the primary checkout, for example: worktrees-report set .'
+elif [[ -n $related$duration ]]; then
+  die "--also and --for belong to set."
+fi
+
+cli=${WORKTREES_REX:-}
+if [[ -z $cli ]]; then
+  bundle='Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
+  for candidate in \
+    "$(command -v rex 2>/dev/null || :)" \
+    "${REX_BIN_DIR:+$REX_BIN_DIR/rex}" \
+    "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
+    "/Applications/$bundle" \
+    "$HOME/Applications/$bundle"; do
+    if [[ -n $candidate && -x $candidate ]]; then
+      cli=$candidate
+      break
+    fi
+  done
+fi
+[[ -n $cli ]] || die 'The Rex CLI was not found. Nothing to report to.' 4
+
+# A shared daemon can pass on another pane's variables. Keep only a local
+# server address that still exists, and none of the pane or session IDs.
+case ${REX_SERVER:-} in
+  '') ;;
+  unix://*)
+    socket=${REX_SERVER#unix://}
+    socket=$(printf '%b' "${socket//%/\\x}")
+    [[ -S $socket ]] || unset REX_SERVER
+    ;;
+  *) die 'Reports need a local Rex server.' 4 ;;
+esac
+unset REX_SESSION REX_BLOCK REX_CLIENT
+
+export WORKTREES_REPORT_COMMAND=$command WORKTREES_REPORT_PRIMARY=$primary WORKTREES_REPORT_RELATED=$related
+export WORKTREES_REPORT_ID=$id WORKTREES_REPORT_AGENT=$agent WORKTREES_REPORT_FOR=$duration
+export WORKTREES_REPORT_JSON=$json WORKTREES_REPORT_PID=$$
+code=0
+"$cli" --autostart=false 'do' "$here/report.lua" || code=$?
+if [[ $code -eq 4 ]]; then
+  # No server, or a sandbox that keeps this command from Rex's socket.
+  printf 'worktrees-report: Rex is not reachable from here. Nothing changed.\n' >&2
+fi
+exit "$code"

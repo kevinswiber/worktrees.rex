@@ -1,6 +1,7 @@
 local Host = require("worktrees.host")
 local Worker = require("worktrees.worker")
 local Route = require("worktrees.route")
+local State = require("worktrees.state")
 local Text = require("worktrees.text")
 local Model = require("worktrees.model")
 local Picker = require("worktrees.picker")
@@ -54,6 +55,7 @@ local function context(config, ctx)
     client = ctx.client_id,
     repos = config.repos,
     discover = config.discover,
+    agents = config.agents,
     split = config.split,
     windows = config.windows,
     create = config.create,
@@ -79,7 +81,15 @@ local function pick(config, ctx, opened)
     return
   end
   if plan then
-    Host.check_base(opts, base)
+    if base.current then
+      -- A task can change projects without changing its terminal directory.
+      local current = Host.model(Worker.call("scan", opts)).current
+      local live = Model.tree(current)
+      if not live or live.id ~= base.id or not Model.same_assignment(nav.current.assignment, current.assignment) then
+        error("The starting checkout changed. Reopen Worktrees.", 0)
+      end
+    end
+    Host.check_source(opts)
     local finish, why = Git.start(base, plan, 7)
     if not finish then
       error(Text.clean(why), 0)
@@ -106,15 +116,37 @@ local function pick(config, ctx, opened)
   return result
 end
 
+local function assign(config, ctx)
+  local opts = context(config, ctx)
+  local program = Host.assignment_source(opts)
+  opts.picker = true
+  local nav = Host.model(Worker.call("scan", opts))
+  local choice = Picker.assignment(nav, program, opts.discover ~= false)
+  if choice ~= nil then
+    return Host.assign(opts, program, choice)
+  end
+end
+
+-- Focus proves which pane the user means. The code proves which agent.
+local function pair(config, ctx)
+  local opts = context(config, ctx)
+  local program = Host.assignment_source(opts)
+  local request = Picker.pair(program, State.requests())
+  if request then
+    return Host.pair(opts, program, request)
+  end
+end
+
 local function jump(config, ctx, args)
   local opts = context(config, ctx)
   local nav = Host.model(Worker.call("scan", opts))
   local selected
   if args.path then
-    selected = nav.index["tree:" .. args.path]
-    if not selected then
+    local tree = nav.index["tree:" .. args.path]
+    if not tree then
       error("No worktree at that path in this list.", 0)
     end
+    selected = { tree = tree, pane = tree.target }
   else
     local items, choices = {}, {}
     for _, repo in ipairs(nav.repos) do
@@ -125,7 +157,7 @@ local function jump(config, ctx, args)
             detail = tree.target.session .. " · " .. Model.summary(tree)
           end
           local key = "tree-" .. (#items + 1)
-          choices[key] = tree
+          choices[key] = { tree = tree, pane = tree.target }
           items[#items + 1] = {
             id = key,
             title = Text.clean(repo.name .. "  /  " .. tree.name),
@@ -133,6 +165,14 @@ local function jump(config, ctx, args)
             subtitle = Text.clean(Text.short(tree.path)),
             detail = Text.clean(detail),
           }
+          -- An agent that reported this checkout from a pane under another one.
+          for _, link in ipairs(Model.links(tree)) do
+            local row = Picker.link_row(repo, tree, link)
+            row.id = "link-" .. (#items + 1)
+            row.detail = Text.clean(link.target.session .. " · " .. Model.summary(link.target))
+            choices[row.id] = { tree = Model.tree(link.target), pane = link.target }
+            items[#items + 1] = row
+          end
         end
       end
     end
@@ -152,8 +192,7 @@ local function jump(config, ctx, args)
     end
     selected = choices[id]
   end
-  local tree = assert(selected)
-  local p = tree.target
+  local tree, p = assert(selected).tree, selected.pane
   opts.selected = {
     id = tree.id,
     kind = "tree",
@@ -161,7 +200,7 @@ local function jump(config, ctx, args)
     path = tree.path,
     unavailable = tree.unavailable,
     parent = { id = tree.parent.id },
-    target = p and { id = p.id, session_id = p.session_id, window_id = p.window_id },
+    target = p and { id = p.id, session_id = p.session_id, window_id = p.window_id, assignment = p.assignment },
   }
   local result = Worker.call("open", opts)
   rex.client.queue("session.select", { session_id = result.session_id, window_id = result.window_id })
@@ -190,7 +229,12 @@ local function navigation(config)
       return result
     end
     rex.client.queue("session.select", { session_id = result.session_id, window_id = result.window_id })
-    if kind == "next" then
+    if kind == "done" then
+      -- Only acknowledge after Rex accepted both the focus and client action.
+      local _, warning = State.review(result)
+      result.completion, result.warning = nil, warning
+    end
+    if kind ~= "return" then
       route = Route.extend(route, from, result)
       if route then
         route.instance = opts.instance
@@ -266,19 +310,31 @@ local function create_browser(config, ctx, opts, revision)
   return { layer_id = layer.layer_id, block_id = layer.block_ids[1] }, layer.revision
 end
 
+local function completions(config)
+  return config.completions == true or type(config.done_key) == "string"
+end
+
 -- The first process visible in a brand-new terminal can still be Rex's
 -- launcher. Remember just the last creation to bridge that brief interval.
 local last_browser
 function M.open(config, ctx)
   local opts = context(config, ctx)
+  opts.completions = completions(config)
+  opts.app = Host.app_client(opts) ~= nil
   local target, revision = Host.resume_browser(opts, last_browser)
   local created = target == nil
   if created then
     target, revision = create_browser(config, ctx, opts, revision)
     last_browser = target
   end
-  if ctx.origin == "palette" and opts.origin ~= target.block_id then
-    Worker.after_palette(opts, target, revision, created)
+  -- The app may still be showing another tab after a server-side switch.
+  -- Queue on the initiating key/palette action only, never from a script.
+  local show = opts.app and (ctx.origin == "key" or ctx.origin == "palette")
+  if show then
+    rex.client.queue("session.select", { session_id = opts.session_id, window_id = opts.window_id })
+  end
+  if (show or ctx.origin == "palette") and opts.origin ~= target.block_id then
+    Worker.after_open(opts, target, revision, created)
   end
   return target
 end
@@ -297,9 +353,24 @@ function M.setup(opts)
       return pick(opts, ctx, opened)
     end,
   })
+  local function pairing()
+    rex.action({
+      name = "worktrees_pair",
+      title = "Pair Agent with Pane…",
+      category = "Worktrees",
+      description = "Link the agent in this pane to the code it showed, so it can report its worktrees.",
+      keywords = "agent codex claude pair link report worktree identity",
+      run = function(ctx)
+        return pair(opts, ctx)
+      end,
+    })
+  end
   if opts.picker_only then
     if opts.key then
       rex.bind(opts.key, "worktrees_pick")
+    end
+    if opts.agents == true then
+      pairing()
     end
     return
   end
@@ -324,6 +395,19 @@ function M.setup(opts)
       return jump(opts, ctx, args or {})
     end,
   })
+  rex.action({
+    name = "worktrees_assign",
+    title = "Assign Pane to Worktree…",
+    category = "Worktrees",
+    description = "Group this running program with another checkout or follow its terminal directory.",
+    keywords = "agent pane worktree pin assign directory project",
+    run = function(ctx)
+      return assign(opts, ctx)
+    end,
+  })
+  if opts.agents ~= false then
+    pairing()
+  end
   local switch = navigation(opts)
   rex.action({
     name = "worktrees_next",
@@ -335,11 +419,26 @@ function M.setup(opts)
       return switch("next", ctx)
     end,
   })
+  if completions(opts) then
+    rex.action({
+      name = "worktrees_done",
+      title = "Next Completed Task",
+      category = "Worktrees",
+      description = "Focus the next Done result you haven't reviewed in Worktrees.",
+      keywords = "jump agent done review result worktree",
+      run = function(ctx)
+        return switch("done", ctx)
+      end,
+    })
+    if opts.done_key then
+      rex.bind(opts.done_key, "worktrees_done")
+    end
+  end
   rex.action({
     name = "worktrees_return",
     title = "Return to Previous Task",
     category = "Worktrees",
-    description = "Return to the pane you left before jumping through waiting agents.",
+    description = "Return to the pane you left before the first jump.",
     keywords = "back agent return worktree",
     run = function(ctx)
       return switch("return", ctx)

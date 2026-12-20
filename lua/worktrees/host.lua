@@ -1,5 +1,6 @@
 local Git = require("worktrees.git")
 local Model = require("worktrees.model")
+local State = require("worktrees.state")
 local Text = require("worktrees.text")
 local Layout = require("worktrees.layout")
 local Picker = require("worktrees.picker")
@@ -59,7 +60,7 @@ local function codex_needs_input(p, fg, owner)
   return suffix ~= nil and (suffix > #title or title:sub(suffix, suffix + 2) == " | ")
 end
 
-local function activity(p, fg)
+local function activity(p, fg, completions)
   local status = terminal(p.session_id, p.block_id, "program_status")
   local records
   if status then
@@ -68,6 +69,15 @@ local function activity(p, fg)
   local owner
   p.state, p.detail, p.program, p.progress, owner = Model.report(records)
   p.needs_input = codex_needs_input(p, fg, owner)
+  p.completion = nil
+  if completions and p.state == "done" then
+    local fresh
+    p.completion, fresh = State.pending(p.block_id, records)
+    -- An older, already reviewed task can still be the first record.
+    if fresh then
+      p.state, p.detail, p.program, p.progress = Model.report({ fresh })
+    end
+  end
 end
 
 local function local_block(st, b)
@@ -95,6 +105,105 @@ local function process(sid, b)
     return
   end
   return proc.cwd, Text.basename(proc.script or proc.name or b.label or "Shell"), res.foreground
+end
+
+-- Rex names a process by its file. Claude Code's file is a version number,
+-- so prefer the name it was started with.
+function M.program(fg)
+  local name = Text.basename(fg.script or fg.argv0 or fg.name or ""):gsub("^%-", "")
+  return Text.clean(name ~= "" and name or fg.name or "program")
+end
+
+local function identifier(text)
+  return type(text) == "string"
+    and #text == 36
+    and text:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil
+end
+
+-- Does this program's own resume record name the conversation? Compare
+-- fingerprints and keep nothing: a resume command can hold a secret.
+-- Returns true, false for another conversation, or nil when Rex has no answer.
+function M.resumes(sid, block, fg, conv)
+  local res = terminal(sid, block, "program_resume_records")
+  local other
+  for _, record in ipairs(res and res.records or {}) do
+    local owner = record.owner
+    if owner and owner.pid == fg.pid and owner.name == fg.name then
+      for _, arg in ipairs(record.command or {}) do
+        if identifier(arg) then
+          if State.fingerprint(arg) == conv then
+            return true
+          end
+          other = false
+        end
+      end
+    end
+  end
+  return other
+end
+
+-- For a report whose process is gone: does the program now in this pane
+-- name the same conversation? True after a resume or a restored session.
+function M.proof(sid, block, fg)
+  return function(conv)
+    return M.resumes(sid, block, fg, conv) == true
+  end
+end
+
+-- A manual choice, else the agent's report. A report that was tied to a
+-- resume record or a pairing ends when the same process moves to another
+-- conversation.
+-- A missing record proves nothing, since programs may withhold it.
+-- Returns the placement in use, a report set aside by a manual choice, and
+-- that choice.
+local function placement(opts, sid, block, fg)
+  local place, aside, manual = State.placement(opts.instance, block, fg, opts.agents, M.proof(sid, block, fg))
+  local report = aside or (place and place.source == "agent" and place) or nil
+  if report and report.resume then
+    local same = M.resumes(sid, block, fg, report.resume)
+    report.resume = nil
+    if same == false then
+      if aside then
+        aside = nil
+      else
+        place = nil
+      end
+    end
+  end
+  return place, aside, manual
+end
+
+-- Every local terminal, for callers that need no tree.
+function M.blocks(st)
+  local result, complete = {}, true
+  local list = call("session.attach_all", { event_scope = "session" })
+  for _, s in ipairs(list.sessions or {}) do
+    local v = rex.call("session.view", { session_id = s.session_id })
+    if not v then
+      complete = false
+    end
+    for _, w in ipairs(v and v.windows or {}) do
+      for _, l in ipairs(w.layers or {}) do
+        for _, b in ipairs(l.blocks or {}) do
+          if local_block(st, b) and not b.availability then
+            local res = terminal(s.session_id, b.block_id, "process")
+            local fg = res and not viewer(b, res) and res.foreground
+            if fg and type(fg.pid) == "number" and fg.pid > 0 and fg.name then
+              result[#result + 1] = {
+                session_id = s.session_id,
+                window_id = w.window_id,
+                block_id = b.block_id,
+                session = s.label,
+                window = w.label,
+                fg = fg,
+              }
+            end
+          end
+        end
+      end
+    end
+  end
+  return result, complete
 end
 
 local function panes(opts, st, warnings)
@@ -136,8 +245,9 @@ local function panes(opts, st, warnings)
                 active = w.window_id == v.active_window_id,
                 focused = w.focused_block_id == b.block_id,
               }
+              p.assignment = placement(opts, s.session_id, b.block_id, fg)
               if not opts.picker then
-                activity(p, fg)
+                activity(p, fg, opts.completions)
               end
               result[#result + 1] = p
             elseif not browser then
@@ -188,6 +298,10 @@ function M.snapshot(opts)
   local same = opts.dirs ~= nil
   for _, p in ipairs(items) do
     dirs[p.dir] = p.current and "source" or dirs[p.dir] or "seen"
+    if p.assignment then
+      -- Identical process directories can have different assignments.
+      dirs[p.block_id] = Model.placement_key(p.assignment)
+    end
   end
   if same then
     for dir, tag in pairs(opts.dirs) do
@@ -241,6 +355,17 @@ function M.snapshot(opts)
       p.root = root(p.dir)
       discover(p.root)
     end
+    if p.assignment and opts.discover ~= false then
+      local places = { p.assignment }
+      for _, item in ipairs(p.assignment.related or {}) do
+        places[#places + 1] = item
+      end
+      for _, place in ipairs(places) do
+        if not trees[place.path] and root(place.path) == place.path then
+          discover(place.path)
+        end
+      end
+    end
   end
   for _, p in ipairs(items) do
     if p.root == nil then
@@ -283,16 +408,46 @@ function M.model(data, previous)
       if not data.catalog and was then
         t.info = was.info
       end
+      t.parent = repo
       trees[t.path] = t
       repo.children[#repo.children + 1] = t
     end
     groups[#groups + 1] = repo
   end
+  local function registered(place)
+    local tree = trees[place.path]
+    if tree and not tree.unavailable and tree.parent.id == place.repo then
+      return tree
+    end
+  end
+  local linked = {}
   for _, p in ipairs(data.items) do
     local tree = trees[catalog.roots[p.dir]]
+    if p.assignment then
+      local assigned = registered(p.assignment)
+      if assigned then
+        tree = assigned
+        linked[#linked + 1] = p
+      else
+        -- A report stands on its primary checkout. Without it, nothing links.
+        p.assignment = nil
+      end
+    end
     if tree then
       Model.add(tree, p)
     end
+  end
+  -- Panes first. A link is never the reason a tab or a count exists.
+  for _, p in ipairs(linked) do
+    local home, also = trees[p.assignment.path], {}
+    for _, item in ipairs(p.assignment.related or {}) do
+      local tree = registered(item)
+      if tree and tree ~= home then
+        Model.link(tree, p)
+        also[#also + 1] = { id = tree.id, repo = tree.parent.name, name = tree.name }
+      end
+    end
+    p.also = also
   end
   local nav = Model.new(groups)
   nav.catalog, nav.known, nav.unknown = catalog, data.known, data.unknown
@@ -397,13 +552,98 @@ function M.recover_browser(opts)
   end
 end
 
-function M.check_base(opts, base)
+function M.assignment_source(opts)
   source(opts)
-  if base.current then
-    local dir = process(opts.session_id, { block_id = opts.origin })
-    if not dir or Git.root(dir) ~= base.path then
-      error("The starting checkout changed. Reopen Worktrees.", 0)
-    end
+  local dir, _, fg = process(opts.session_id, { block_id = opts.origin })
+  assert(dir and fg and fg.pid and fg.pid > 0 and fg.name, "Choose a running terminal program.")
+  local place, aside, manual = placement(opts, opts.session_id, opts.origin, fg)
+  return {
+    dir = dir,
+    pid = fg.pid,
+    name = fg.name,
+    label = M.program(fg),
+    assignment = manual,
+    -- The agent's report, whether in use or set aside by the manual choice.
+    report = aside or (not manual and place) or nil,
+  }
+end
+
+-- choice is a checkout, false for the terminal directory or "agent".
+function M.assign(opts, previous, choice)
+  local tree = type(choice) == "table" and choice or nil
+  if tree then
+    local verified, why = Git.verify(tree)
+    assert(verified, why)
+  end
+  local now = M.assignment_source(opts)
+  if now.pid ~= previous.pid or now.name ~= previous.name or now.dir ~= previous.dir then
+    error("The foreground program changed. Choose again.", 0)
+  end
+  if
+    not Model.same_assignment(previous.assignment, now.assignment)
+    or not Model.same_assignment(previous.report, now.report)
+  then
+    error("The pane assignment changed. Choose again.", 0)
+  end
+  -- Once an agent has reported, staying with the terminal is a choice to keep.
+  local follow = choice == false and now.report ~= nil
+  State.assign(opts.instance, opts.origin, now, tree, follow)
+  return { block_id = opts.origin, assigned = tree ~= nil, pinned = follow or nil }
+end
+
+-- Bind the conversation behind a code to this pane's program and apply
+-- what it reported while it waited. The agent's own later reports find the
+-- pane through this record, never through focus.
+function M.pair(opts, previous, request)
+  local now = M.assignment_source(opts)
+  if now.pid ~= previous.pid or now.name ~= previous.name then
+    error("The foreground program changed. Pair again.", 0)
+  end
+  local live = State.pairing(request.tag)
+  if not live or live.state ~= "pending" or live.code ~= request.code then
+    error("That code is no longer waiting. Ask the agent to report again.", 0)
+  end
+  local fg = { pid = now.pid, name = now.name }
+  local same = M.resumes(opts.session_id, opts.origin, fg, request.tag)
+  if same == false then
+    error("This pane's program reports a different conversation. Check the code.", 0)
+  end
+  local at = os.time()
+  local record = {
+    instance = opts.instance,
+    pid = now.pid,
+    program = now.name,
+    agent = live.agent,
+    conv = request.tag,
+    resume = same or nil,
+    method = "paired",
+    at = at,
+  }
+  if live.primary then
+    record.primary, record.related = live.primary, live.related
+    record.expires = live.seconds and at + live.seconds or nil
+  end
+  State.save_report(opts.origin, record)
+  State.save_pairing(request.tag, { state = "paired", instance = opts.instance, block = opts.origin })
+  return {
+    block_id = opts.origin,
+    paired = true,
+    reported = live.primary ~= nil,
+    -- The user's earlier choice for this pane still decides where it shows.
+    manual = now.assignment ~= nil or nil,
+  }
+end
+
+-- Determine this while the caller is still connected. A CLI invoking the
+-- action may disconnect before the floating terminal starts.
+function M.app_client(opts)
+  if not opts.client then
+    return
+  end
+  local info = call("client.inspect", { client_id = opts.client })
+  local c = info.client
+  if c and c.client_id == opts.client and c.info and c.info.kind == "app" and c.connection_state ~= "lost" then
+    return info
   end
 end
 
@@ -411,24 +651,52 @@ local function check_app(opts)
   if opts.palette then
     return
   end
-  if not opts.client then
-    error("Use t for a tab here or Quick Switch for a session.", 0)
-  end
-  local info = call("client.inspect", { client_id = opts.client })
-  local c = info.client
-  if c and c.client_id == opts.client and c.info and c.info.kind == "app" and c.connection_state ~= "lost" then
+  local info = M.app_client(opts)
+  if info then
     for _, action in ipairs(info.actions or {}) do
       if action.kind == "client" and action.name == "session.select" then
         return
       end
     end
   end
-  error("App unavailable. Use t here or Quick Switch in the palette.", 0)
+  error("App unavailable. Use Quick Switch in the palette.", 0)
 end
 
+local function assigned_to(opts, dest, fg)
+  local live = placement(opts, dest.session_id, dest.block_id, fg)
+  return Model.same_assignment(dest.assignment, live)
+end
+
+local function destination(opts, dest)
+  local view = call("session.view", { session_id = dest.session_id })
+  for _, w in ipairs(view.windows or {}) do
+    if w.window_id == dest.window_id then
+      if not dest.block_id then
+        return w, view.active_window_id
+      end
+      for _, layer in ipairs(w.layers or {}) do
+        for _, b in ipairs(layer.blocks or {}) do
+          if b.block_id == dest.block_id and not b.availability then
+            if dest.assignment then
+              local _, _, fg = process(dest.session_id, b)
+              if not assigned_to(opts, dest, fg) then
+                return
+              end
+            end
+            return w, view.active_window_id
+          end
+        end
+      end
+    end
+  end
+end
+
+-- The app's visible tab and the server's active window can differ. Select
+-- the tab first. The app can restore its own remembered split on selection.
 local function select_session(opts, dest)
+  local switch = dest.session_id ~= opts.session_id or (opts.app and dest.window_id ~= opts.window_id)
   local target = { session_id = dest.session_id, window_id = dest.window_id }
-  if not opts.palette and dest.session_id ~= opts.session_id then
+  if not opts.palette and switch then
     local ok, err = rex.call("client.perform", {
       client_id = opts.client,
       session_id = opts.session_id,
@@ -438,13 +706,27 @@ local function select_session(opts, dest)
       timeout_ms = 1800,
     })
     if not ok or ok.performed_by ~= opts.client then
-      return nil, ("Use t here or Quick Switch for %s. %s"):format(dest.session, tostring(err or "App did not switch."))
+      return nil, "Use Quick Switch. " .. tostring(err or "App did not switch tabs.")
+    end
+    -- The app can take time to answer. The selected split can move or close.
+    local w, active = destination(opts, dest)
+    if not w then
+      return nil, "The selected pane changed or closed. Refresh."
+    end
+    if not dest.block_id and active ~= dest.window_id then
+      call("session.focus_window", target)
     end
   end
   if dest.block_id then
     local focused, why = rex.call("session.focus_block", { session_id = dest.session_id, block_id = dest.block_id })
     if not focused then
       return nil, why or "Could not focus that pane"
+    end
+  end
+  if opts.viewer then
+    local w, active = destination(opts, dest)
+    if not w or active ~= dest.window_id or (dest.block_id and w.focused_block_id ~= dest.block_id) then
+      return nil, "Rex did not focus the selected pane. Refresh."
     end
   end
   return dest
@@ -480,7 +762,6 @@ local function create(opts, tree, snapshot)
   return { session_id = created.session_id, session = label, window_id = primary.window_id, created = true }
 end
 
--- "Here" keeps the current session, including when app Remote Control is off.
 -- Reuse a matching tab in this session before making one. Never move panes.
 local function tab(opts, tree, session, preferred)
   if preferred and preferred.session_id == session then
@@ -494,7 +775,8 @@ local function tab(opts, tree, session, preferred)
   local first = Layout.windows(opts, tree.path)[1]
   local new, why = rex.call("session.new_window", {
     session_id = session,
-    focus = true,
+    -- Keep the browser active until the app agrees to show the new tab.
+    focus = not opts.app,
     idempotency_key = Git.creation_key(tree, opts.picker and opts.selected.previous) .. "." .. session,
     window_label = Text.fit(Text.clean(opts.picker and tree.name or (tree.parent.name .. " · " .. tree.name)), 112),
     layout = first.layout,
@@ -503,12 +785,19 @@ local function tab(opts, tree, session, preferred)
     return nil, why or "Inspect the current session before retrying."
   end
   -- An idempotency replay returns the first result, even for a closed tab.
-  -- Do not hide the browser if Rex could not actually switch the tab.
-  local after = call("session.view", { session_id = session })
-  if after.active_window_id ~= new.window_id then
+  local dest = { session_id = session, window_id = new.window_id, created = true }
+  local w, active = destination(opts, dest)
+  if not w or (not opts.app and active ~= new.window_id) then
     return nil, "This tab was recently opened. Check your tabs and refresh."
   end
-  return { session_id = session, window_id = new.window_id, created = true }
+  if opts.app then
+    source(opts)
+    local shown, reason = select_session(opts, dest)
+    if not shown then
+      return nil, "Tab created. " .. reason, true
+    end
+  end
+  return dest
 end
 
 -- Re-discover after a prompt. Refuse an old selection if the pane was moved,
@@ -551,6 +840,12 @@ function M.open(opts, selected, in_session)
     then
       return nil, "The selected pane moved. Refresh to see its new location."
     end
+    if selected.target.completion and dest.completion ~= selected.target.completion then
+      return nil, "Completion changed. Refresh before opening."
+    end
+  end
+  if selected.target and dest and not Model.same_assignment(selected.target.assignment, dest.assignment) then
+    return nil, "The pane assignment changed. Refresh."
   end
   -- Enter resumes an existing destination wherever it lives. For an unused
   -- checkout it opens a tab here. Explicit t / s request a tab / session.
@@ -595,11 +890,22 @@ function M.open(opts, selected, in_session)
   }
 end
 
+-- Dismiss only what was on screen. A live update may be in flight.
+function M.review(opts, p)
+  source(opts)
+  local current = { session_id = p.session_id, block_id = p.block_id }
+  activity(current, nil, true)
+  if not p.completion or current.completion ~= p.completion then
+    return nil, "Completion changed. Review the updated list."
+  end
+  return State.review(current)
+end
+
 -- A direct visit is a focus-only operation. Never start a tab or session.
 -- Confirm the live block in its original window before touching shared focus.
-function M.visit(opts, dest, waiting)
+function M.visit(opts, dest, kind)
   local st = M.server(opts)
-  if not waiting then
+  if kind == "return" then
     call("session.attach_all", { event_scope = "session" })
   end
   local v = rex.call("session.view", { session_id = dest.session_id })
@@ -608,13 +914,21 @@ function M.visit(opts, dest, waiting)
       for _, l in ipairs(w.layers or {}) do
         for _, b in ipairs(l.blocks or {}) do
           if b.block_id == dest.block_id and local_block(st, b) and not b.availability then
-            if waiting then
+            if kind ~= "return" then
               local dir, _, fg = process(dest.session_id, b)
               if not dir or dest.dir ~= dir then
-                return nil, "The waiting pane changed directories. Try again."
+                return nil, "The pane changed directories. Try again."
               end
-              activity(dest, fg)
-              if not Model.needs_attention(dest) then
+              if dest.assignment and not assigned_to(opts, dest, fg) then
+                return nil, "The pane assignment changed. Try again."
+              end
+              local expected = dest.completion
+              activity(dest, fg, kind == "done")
+              if kind == "done" then
+                if not expected or expected ~= dest.completion then
+                  return nil, "Completion changed. Try again."
+                end
+              elseif not Model.needs_attention(dest) then
                 return nil, "The pane is no longer waiting."
               end
             end
@@ -623,7 +937,12 @@ function M.visit(opts, dest, waiting)
             if not focused then
               return nil, err
             end
-            return { session_id = dest.session_id, window_id = dest.window_id, block_id = dest.block_id }
+            return {
+              session_id = dest.session_id,
+              window_id = dest.window_id,
+              block_id = dest.block_id,
+              completion = dest.completion,
+            }
           end
         end
       end

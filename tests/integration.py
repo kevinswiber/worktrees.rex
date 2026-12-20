@@ -113,15 +113,17 @@ require("worktrees").setup(opts)
 
 
 class Floating:
-    def __init__(self, s, sid, bid):
+    def __init__(self, s, sid, bid, origin="palette"):
         self.s = s
-        layer = s.api(
+        response = s.api(
             "client.action",
             session_id=sid,
             block_id=bid,
-            origin="palette",
+            origin=origin,
             action="worktrees",
-        )["result"]
+        )
+        self.actions = response.get("client_actions", [])
+        layer = response["result"]
         self.sid = sid
         self.bid = layer["block_id"]
         self.resize(110, 24)

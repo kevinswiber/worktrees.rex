@@ -3,6 +3,7 @@ os.getenv = function()
 end
 local App = require("worktrees.app")
 local View = require("worktrees.view")
+local Model = require("worktrees.model")
 local app = App.new({ demo = true })
 
 local function html(s)
@@ -31,6 +32,8 @@ function render(_, key, value, y, w, h)
     .. tostring(app.details or false)
     .. '" data-local="'
     .. tostring(View.offer_local(app, n))
+    .. '" data-review="'
+    .. tostring(Model.reviewable(n) ~= nil)
     .. '" data-return="'
     .. tostring(app.nav.route ~= nil)
     .. '">'

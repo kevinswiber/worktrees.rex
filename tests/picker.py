@@ -13,7 +13,7 @@ from integration import ROOT, Server, clone_fixture, git, wait_until
 
 # Prompt callbacks run inside the actual action, so use the same no-pcall
 # boundary as the app. The test config exists only under Server.tmp.
-PROMPTS = r"""
+SCRIPTED_PICK = r"""
 local dir = os.getenv("TEST_PICKER")
 local function reply(prompt)
   local f = assert(io.open(dir.."/prompts","a"))
@@ -42,10 +42,16 @@ local function reply(prompt)
   error("Unexpected menu "..prompt.title.." for "..rex.json.encode(step))
 end
 rex.ui.pick=reply
+"""
+
+PROMPTS = (
+    SCRIPTED_PICK
+    + r"""
 local shell={pane={label="Shell",command={"/bin/sh","-c","export PS1='❯ '; exec /bin/sh -i"}}}
 local opts={key="ctrl+cmd+g",picker_only=true,repos={"~/src/clutch.rex","~/src/session-names.rex"},
             windows={{label="Code",layout=shell},{label="Unused",layout=shell}}}
 """
+)
 
 
 def config(manager):

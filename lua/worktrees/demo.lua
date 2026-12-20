@@ -31,7 +31,7 @@ function M.new()
   local id = 0
   local function pane(t, win, name, state, detail, current)
     id = id + 1
-    Model.add(t, {
+    local p = {
       session = t.name,
       session_id = t.id,
       window = win,
@@ -39,11 +39,14 @@ function M.new()
       block_id = "b" .. id,
       name = name,
       state = state,
+      completion = state == "done" and "sample" or nil,
       detail = detail,
       current = current,
       focused = current,
       active = current,
-    })
+    }
+    Model.add(t, p)
+    return p
   end
   local c = repo("clutch.rex")
   local main = tree(c, "main", "4855d1b7", "Check Lua API stubs")
@@ -59,16 +62,17 @@ function M.new()
   pane(plugin, "Shell", "fish", "idle")
   local ui = tree(c, "fix/viewer-focus", "6f639cc2", "Keep focus on the invoking client")
   pane(ui, "Viewer", "Claude", "working", "Checking navigation on reopen")
-  tree(c, "chore/ci-matrix", "12f7348f", "Split Windows config checks")
+  local ci = tree(c, "chore/ci-matrix", "12f7348f", "Split Windows config checks")
   local s = repo("session-names.rex")
   pane(tree(s, "main", "bd39c0a0", "Remember the first directory"), "Terminal", "fish", "idle")
-  pane(
-    tree(s, "feat/remote-projects", "be7a0064", "Recheck the remote connection"),
-    "Agent",
-    "Codex",
-    "working",
-    "Verifying the session host"
-  )
+  local remote = tree(s, "feat/remote-projects", "be7a0064", "Recheck the remote connection")
+  local agent = pane(remote, "Agent", "Codex", "working", "Verifying the session host")
+  -- This agent started in the main checkout and reported two others. Its
+  -- pane sits under the first and the second shows a link to it.
+  agent.dir = s.path
+  agent.assignment = { source = "agent", agent = "codex", at = os.time() - 240, path = remote.path, repo = s.id }
+  agent.also = { { id = ci.id, repo = c.name, name = ci.name } }
+  Model.link(ci, agent)
   local ws = repo("workspaces.rex")
   tree(ws, "main", "b63aee61", "Read isolated history")
   pane(
@@ -87,7 +91,7 @@ function M.new()
   return nav
 end
 
-function M.open(nav, n, here)
+function M.open(nav, n, here, back)
   local tree = Model.tree(n)
   local p = n.target
   if here or (here == nil and not p) then
@@ -134,13 +138,17 @@ function M.open(nav, n, here)
   end
   nav.route = nil
   p.current = true
+  if not back then
+    p.completion = nil
+  end
   nav:recount()
   nav.open[tree.id] = true
   nav:reveal(Model.expandable(p.parent) and p or p.parent)
   return "Demo  /  " .. p.session .. "  /  " .. p.window .. "  /  " .. p.name
 end
 
-function M.shortcut(nav, back)
+function M.shortcut(nav, key)
+  local back = key == "["
   local origin = nav.current
   local p
   if back then
@@ -148,6 +156,11 @@ function M.shortcut(nav, back)
       return "No return point for this pane"
     end
     p = nav.index["pane:" .. nav.route.home.block_id]
+  elseif key == "m" then
+    p = nav:completed_after(origin.block_id)
+    if not p then
+      return "No other new completions"
+    end
   else
     p = nav:waiting_after(origin.block_id)
     if not p then
@@ -158,7 +171,7 @@ function M.shortcut(nav, back)
   if not back then
     route = Route.extend(nav.route, origin, p)
   end
-  M.open(nav, p)
+  M.open(nav, p, nil, back)
   nav.route = route
   return (back and "Back to " or "Jumped to ") .. p.name .. "  /  " .. p.session .. "  /  " .. p.window
 end

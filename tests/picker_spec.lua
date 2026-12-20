@@ -50,10 +50,18 @@ assert(choose("tree-2", "tab-1").target.id == editor.id)
 assert(prompts[1].items[2].detail == "3 tabs…")
 assert(prompts[1].items[1].detail == "Resume")
 assert(prompts[1].items[4].detail == "New tab")
-assert(prompts[1].items[7].detail == "New tab") -- Its sibling is open in another session.
+assert(prompts[1].items[8].detail == "New tab") -- Its sibling is open in another session.
+-- An agent under another checkout reported this one. Its row is extra: the
+-- checkout keeps its own row, its number and its New tab.
+local link = prompts[1].items[5]
+assert(link.title == "clutch.rex / chore/ci-matrix  ↗ codex" and link.detail == "Linked agent")
+assert(link.subtitle == "Works from session-names.rex / feat/remote-projects")
+local linked = choose(link.id)
+assert(linked.target.id == nav.repos[2].children[2].target.id and #prompts == 1)
+assert(linked.path == nav.repos[2].children[2].path and linked.target.exact and linked.target.explicit)
 assert(choose("tree-7").owner == nav.repos[3].children[2].target.session_id)
 assert(Picker.owner({ children = { cold } }, sid) == nil)
-assert(#prompts[1].items == 10 and prompts[1].allow_other)
+assert(#prompts[1].items == 11 and prompts[1].allow_other)
 assert(choose({ text = work.branch }, "tab-1").target.id == editor.id and #prompts == 2)
 assert(choose("tree-4").path == cold.path and not Picker.resolve(cold, nil))
 assert(choose("tree-1").target and #prompts == 1)

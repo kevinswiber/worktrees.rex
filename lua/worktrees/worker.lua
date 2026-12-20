@@ -16,22 +16,27 @@ function M.run(task, opts)
   if task == "open" then
     return Host.open(opts, opts.selected, false)
   end
-  if task == "next" then
+  if task == "next" or task == "done" then
+    opts.completions = task == "done"
     local nav = Host.scan(opts)
-    local target = nav:waiting_after(opts.origin)
+    local target, reason
+    if task == "done" then
+      target = nav:completed_after(opts.origin)
+      reason = nav.completed > 0 and "Already at the only new completion" or "No new completions"
+    else
+      target = nav:waiting_after(opts.origin)
+      reason = nav.waiting > 0 and "Already at the only waiting pane" or "No other panes need attention"
+    end
     if not target then
       if nav.incomplete then
         return nil, "Some sessions could not be read. Try again."
       end
-      return {
-        moved = false,
-        reason = nav.waiting > 0 and "Already at the only waiting pane" or "No other panes need attention",
-      }
+      return { moved = false, reason = reason }
     end
-    return Host.visit(opts, target, true)
+    return Host.visit(opts, target, task)
   end
   if task == "return" then
-    return Host.visit(opts, opts.dest, false)
+    return Host.visit(opts, opts.dest, task)
   end
   return nil, "Unknown worktrees request"
 end
@@ -45,6 +50,8 @@ local function request(task, opts)
     window_id = opts.window_id,
     client = opts.client,
     discover = opts.discover,
+    agents = opts.agents,
+    completions = opts.completions,
     picker = opts.picker,
     repos = opts.repos,
     dirs = opts.dirs,
@@ -73,9 +80,9 @@ local function request(task, opts)
     { stdin = input, text = false, timeout = 9, env = { REX_CLIENT = false, REX_SESSION = false, REX_BLOCK = false } }
 end
 
--- The app can return focus to the original pane when its palette closes,
--- after the action has returned. Schedule one guarded check, never a loop.
-function M.after_palette(opts, target, revision, created)
+-- Dismissing the palette or selecting the tab can restore the original
+-- pane after the action returns. Schedule one guarded check, never a loop.
+function M.after_open(opts, target, revision, created)
   local cmd, options = request("refocus", {
     bin = opts.bin,
     socket = opts.socket,

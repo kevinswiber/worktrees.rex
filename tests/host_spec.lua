@@ -140,7 +140,7 @@ function Git.verify()
 end
 require("worktrees").setup({ discover = false, root = "/mock" })
 local action = actions.worktrees_jump
-assert(#called == 0 and action)
+assert(#called == 0 and action and not actions.worktrees_done)
 local remote_ok = pcall(action, { server = "remote", block_id = "mine", session_id = "start" })
 assert(not remote_ok and #called == 0 and probes == 0)
 local nav = Host.scan(opts)
@@ -187,7 +187,7 @@ do
     title.title = text
     assert(scan().waiting == 0)
   end
-  local moved, reason = Host.visit(opts, selected_codex, true)
+  local moved, reason = Host.visit(opts, selected_codex, "next")
   assert(not moved and reason:find("no longer waiting", 1, true) and #focus == 0)
   title.title = "[ ! ] Action Required | repo"
   for _, stale in ipairs({ {}, { pid = 122, name = "codex" }, { pid = 123, name = "fish" } }) do
@@ -223,6 +223,124 @@ do
   runtime.call = call
 end
 print("PASS  Codex title ownership, both blink phases, stale question and explicit status precedence")
+-- A new task can finish in the same block between a scan and any action.
+do
+  local working = { state = "done" }
+  local status = { records = { working } }
+  local function scan()
+    return Host.scan(opts)
+  end
+  runtime.call = function(method, args)
+    if method == pane .. ".program_status" and args.block_id == "agent" then
+      return status
+    end
+    return call(method, args)
+  end
+  opts.completions = true
+  assert(scan().completed == 0) -- No server timestamp.
+  working.updated_at = "2026-12-18T03:04:05Z"
+  local done = scan()
+  assert(done.completed == 1 and not done:waiting_after("mine"))
+  local finished = assert(done:completed_after("mine"))
+  assert(finished.completion == working.updated_at and not done:completed_after("agent"))
+  status.records[2] = { state = "done", updated_at = "2026-12-18T03:04:06Z" }
+  assert(scan().completed == 1)
+  local dismissed, changed = Host.review(opts, finished)
+  assert(not dismissed and changed:find("Completion changed", 1, true))
+  local opened, stale = Host.open(opts, finished)
+  assert(not opened and stale:find("Completion changed", 1, true))
+  local visited, retry = Host.visit(opts, finished, "done")
+  assert(not visited and retry:find("Completion changed", 1, true) and #focus == 0 and #perform == 0)
+  working.state = "working"
+  assert(scan().completed == 0)
+  working.state = "error"
+  assert(scan().waiting == 1 and scan().completed == 0)
+  working.state = "done"
+  opts.completions = nil
+  assert(scan().completed == 0)
+  runtime.call = call
+end
+print("PASS  Opt-in Done, per-pane counts, status priority and stale dismissal, open and jump")
+-- The app may be showing a different tab from the server's active window.
+-- Selecting a tab can restore its last split, so select before focusing.
+do
+  local shown, requested, focused = "first", 0, 0
+  local refuse, moved, drift, replace_agent = false, false, false, false
+  local State = require("worktrees.state")
+  local original, assigned = State.assignment, nil
+  State.assignment = function(_, id)
+    if id == "task" then
+      return assigned
+    end
+  end
+  local browser =
+    { session_id = "start", window_id = "first", origin = "mine", client = "app1", viewer = "viewer", app = true }
+  local tab = {
+    window_id = "background",
+    focused_block_id = "editor",
+    layers = { { blocks = { block("editor"), block("task") } } },
+  }
+  dirs.editor, dirs.task = "/linked/sub", "/linked/sub"
+  views.start.windows[2] = tab
+  runtime.call = function(method, args)
+    if method == "client.perform" then
+      requested = requested + 1
+      assert(args.client_id == "app1" and args.action == "session.select" and args.block_id == "viewer")
+      assert(args.args.session_id == "start" and args.args.window_id == "background")
+      if refuse then
+        return nil, "Remote Control is disabled"
+      end
+      shown, tab.focused_block_id = "background", "editor"
+      if replace_agent then
+        assigned = nil
+      end
+      if moved then
+        table.remove(tab.layers[1].blocks)
+      end
+      return { performed_by = "app1" }
+    elseif method == "session.focus_block" then
+      focused = focused + 1
+      assert(args.block_id == "task" and args.session_id == "start")
+      views.start.active_window_id = "background"
+      if not drift then
+        tab.focused_block_id = "task"
+      end
+      return {}
+    end
+    return call(method, args)
+  end
+  local function choose()
+    local target = assert(Host.scan(browser).index["pane:task"])
+    return Host.open(browser, target)
+  end
+  local result = assert(choose())
+  assert(
+    result.block_id == "task" and shown == "background" and tab.focused_block_id == "task",
+    "server moved, app still showing the previous tab"
+  )
+  assert(requested == 1 and focused == 1)
+  shown, views.start.active_window_id = "first", "first"
+  refuse = true
+  local failed, reason = choose()
+  assert(not failed and reason:find("Remote Control", 1, true))
+  assert(shown == "first" and views.start.active_window_id == "first" and focused == 1)
+  refuse, drift = false, true
+  assert(not choose(), "do not close on an unconfirmed focus")
+  views.start.active_window_id, drift = "first", false
+  assigned = { path = "/linked", repo = "repo:/project", pid = 101, program = "agent" }
+  local old = Host.scan(browser).index["pane:task"]
+  assigned = { path = "/linked", repo = "repo:/project", pid = 102, program = "agent" }
+  assert(not Host.open(browser, old) and requested == 3, "the same block now runs a different agent")
+  replace_agent = true
+  assert(not choose() and focused == 2, "the agent exited while the app was answering")
+  State.assignment = original
+  moved = true
+  assert(not choose() and focused == 2, "a moved pane is never a new destination")
+  views.start.windows[2] = nil
+  dirs.editor, dirs.task = nil, nil
+  runtime.call = call
+end
+print("PASS  Same-session tab selection, remembered split, refusal, focus readback and moved target")
 opts.discover = false
 seen = {}
 nav = Host.scan(opts)

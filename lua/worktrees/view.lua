@@ -12,7 +12,7 @@ local colors = {
   open = "soft",
   closed = "muted",
 }
-local indent = { repo = 0, tree = 1, tab = 2, pane = 3 }
+local indent = { repo = 0, tree = 1, tab = 2, pane = 3, link = 2 }
 
 local function tone(n)
   if n.state == "working" and n.waiting > 0 then
@@ -25,35 +25,105 @@ local function count(n, label)
   return n .. " " .. label .. (n == 1 and "" or "s")
 end
 
+local function ago(at)
+  local seconds = at and os.time() - at
+  if not seconds or seconds < 0 then
+    return ""
+  elseif seconds < 90 then
+    return " just now"
+  elseif seconds < 5400 then
+    return " " .. math.floor(seconds / 60 + 0.5) .. "m ago"
+  elseif seconds < 129600 then
+    return " " .. math.floor(seconds / 3600 + 0.5) .. "h ago"
+  end
+  return " " .. math.floor(seconds / 86400 + 0.5) .. "d ago"
+end
+
+-- The checkout a linked pane lives under.
+local function home(p)
+  local t = Model.tree(p)
+  return t.parent.name .. " / " .. t.name, t.parent.name
+end
+
+-- The name an agent gave itself, else what Rex knows about the program.
+local function agent(p)
+  return p.assignment and p.assignment.agent or p.program or p.name
+end
+
+-- Say how a pane came to sit outside its terminal directory. From a link,
+-- name the checkout that holds the pane instead.
+local function placed(p, link)
+  local a = p.assignment
+  if link then
+    return "↗ " .. agent(p) .. " works from " .. home(p)
+  elseif a and a.source == "agent" then
+    return "↗ Reported by " .. agent(p) .. ago(a.at) .. " · Terminal " .. Text.short(p.dir)
+  elseif a then
+    return "↗ Assigned · Terminal " .. Text.short(p.dir)
+  end
+end
+
+local function also(p)
+  local names = {}
+  for i, item in ipairs(p.also or {}) do
+    names[i] = item.repo .. " / " .. item.name
+  end
+  if #names > 0 then
+    return "Also in " .. table.concat(names, ", ")
+  end
+end
+
 local function header(app, width)
   local nav = app.nav
   local l = Screen.line(width):put("  ⑂  ", "leaf", true):put("Worktrees", "paper", true)
   if app.demo then
     l:put("   DEMO", "iris", true)
   end
-  local wait = nav.waiting > 0 and ("● " .. nav.waiting .. " waiting") or ""
-  local active = nav.running > 0 and ("● " .. nav.running .. " working") or ""
-  local gap = active ~= "" and wait ~= "" and "   " or ""
+  -- Keep requests for input visible first as the sidebar gets narrower.
+  local labels, used = {}, 0
+  local function add(value, name, color)
+    if value == 0 then
+      return
+    end
+    local text = (#labels > 0 and "   " or "") .. "● " .. value .. " " .. name
+    local size = Text.width(text)
+    if used + size + 2 <= l.left then
+      labels[#labels + 1] = { text, color }
+      used = used + size
+    end
+  end
+  add(nav.waiting, "waiting", "sun")
+  add(nav.completed, "done", "sky")
+  add(nav.running, "working", "leaf")
   local total = "   " .. count(#nav.repos, "repo") .. "  /  " .. count(nav.total, "worktree")
-  if l.left > Text.width(total .. wait .. gap .. active) + 4 then
+  if l.left > Text.width(total) + used + 4 then
     l:put(total, "soft")
   end
-  if l.left < Text.width(active .. wait .. gap) + 2 then
-    active, gap = "", ""
-  end
-  if l.left >= Text.width(wait .. gap .. active) + 2 then
-    l:space(l.left - Text.width(wait .. gap .. active) - 2):put(wait, "sun", true):put(gap):put(active, "leaf")
+  l:space(l.left - used - 2)
+  for _, item in ipairs(labels) do
+    l:put(item[1], item[2], item[2] ~= "leaf")
   end
   return l
 end
 
-local function note(n, room)
+local note
+function note(n, room)
+  if n.kind == "link" then
+    -- Show the pane's state without adding it to this checkout's totals.
+    return note(n.target, room)
+  end
   if n.unavailable then
     return n.prunable and "Missing" or "Unavailable", "rose"
   end
-  if n.kind == "repo" and room >= 38 and (n.waiting > 0 or n.running > 0) then
-    local state = n.waiting > 0 and n.waiting .. " waiting" or n.running .. " working"
-    return count(#n.children, "tree") .. " · " .. state, n.waiting > 0 and "sun" or "leaf"
+  if n.kind == "repo" and room >= 38 then
+    local prefix = count(#n.children, "tree") .. " · "
+    if n.waiting > 0 then
+      return prefix .. n.waiting .. " waiting", "sun"
+    elseif n.completed > 0 then
+      return prefix .. n.completed .. " done", "sky"
+    elseif n.running > 0 then
+      return prefix .. n.running .. " working", "leaf"
+    end
   end
   if n.waiting > 0 then
     if room < 30 then
@@ -67,6 +137,12 @@ local function note(n, room)
       return "● " .. Model.summary(n), "sun"
     end
     return n.state == "error" and "● Failed" or "● Needs input", tone(n)
+  end
+  if n.completed > 0 then
+    if n.kind == "repo" or n.panes > 1 then
+      return n.completed .. " done", "sky"
+    end
+    return "● Done", "sky"
   end
   if n.running > 0 then
     if room < 30 then
@@ -88,6 +164,10 @@ local function note(n, room)
   end
   if n.kind == "tree" then
     if not n.target then
+      local links = #Model.links(n)
+      if links > 0 then
+        return "↗ " .. count(links, "agent"), "iris"
+      end
       return "On disk", "muted"
     end
     return count(#n.children, "tab"), "muted"
@@ -114,8 +194,10 @@ local function row(nav, n, width, selected, plain, create)
     arrow = n.main and "⌂ " or "○ "
   elseif n.kind == "tab" then
     arrow = "─ "
+  elseif n.kind == "link" then
+    arrow = "↗ "
   end
-  l:put(arrow, n.kind == "repo" and "iris" or "muted")
+  l:put(arrow, (n.kind == "repo" or n.kind == "link") and "iris" or "muted")
   local badge, fg = note(n, l.left)
   local mark = n.current and (n.kind == "tree" or n.kind == "pane") and " ‹" or ""
   local extra = Text.width(mark .. badge) + 3
@@ -123,7 +205,7 @@ local function row(nav, n, width, selected, plain, create)
   if plus then
     extra = extra + 4
   end
-  if l.left < extra + 8 and n.waiting == 0 and n.running == 0 then
+  if l.left < extra + 8 and n.waiting == 0 and n.running == 0 and n.completed == 0 then
     badge = ""
     extra = Text.width(mark) + 2
   end
@@ -131,6 +213,18 @@ local function row(nav, n, width, selected, plain, create)
   local label = n.program or n.name
   if n.kind == "tab" and n.parent.multi then
     label = n.session .. " / " .. n.name
+  end
+  if n.kind == "link" then
+    local p = n.target
+    local full, short = home(p)
+    label = agent(p) .. " · "
+    label = label .. (Text.width(label .. full) <= l.left - extra and full or short)
+  elseif n.target and n.target.assignment and (n.kind == "pane" or (n.kind == "tab" and n.panes == 1)) then
+    label = "↗ " .. label
+    local links = #(n.target.also or {})
+    if links > 0 then
+      label = label .. " +" .. links
+    end
   end
   l:put(label, color, selected or n.kind == "repo", l.left - extra):put(mark, "leaf", true)
   local button
@@ -170,6 +264,30 @@ local function inspector(app, n, width, height)
       rest = rest:sub(#head + 1)
     end
   end
+  local link = n and n.kind == "link"
+  local function assignment(p)
+    local text = placed(p, link)
+    if text then
+      wrap(text, "iris", 2)
+    end
+    local more = not link and also(p)
+    if more then
+      wrap(more, "iris", 2)
+    end
+  end
+  -- Agents that also work here while their pane lives under another checkout.
+  local function visitors(tree, heading)
+    local links = Model.links(tree)
+    if heading and #links > 0 and #out < height - 3 then
+      section("ALSO HERE", count(#links, "agent"))
+    end
+    for _, item in ipairs(links) do
+      if #out >= height - 1 then
+        break
+      end
+      wrap(placed(item.target, true), "iris", 1)
+    end
+  end
   local repo = Model.repo(n)
   local t = Model.tree(n)
   if height >= 12 then
@@ -180,12 +298,16 @@ local function inspector(app, n, width, height)
     local p = n.target
     if p then
       add():put(Model.status(p), tone(p), true):put("  " .. (p.program or p.name), "soft")
+      assignment(p)
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - 4)))
       end
       add():put(p.session, "soft"):put(" / ", "muted"):put(p.window, "soft")
     else
       add():put(t.unavailable or "Enter opens a tab here", "soft")
+    end
+    if not link then
+      visitors(t)
     end
     add():put(Text.short(t.path), "soft")
     local info = t.info or {}
@@ -227,11 +349,19 @@ local function inspector(app, n, width, height)
     end
     if n.target then
       local p = n.target
-      section("REX", count(#t.children, "tab") .. "  ·  " .. count(t.panes, "pane"))
+      if link then
+        section("LINKED AGENT", "Enter goes there")
+      else
+        section("REX", count(#t.children, "tab") .. "  ·  " .. count(t.panes, "pane"))
+      end
       add():put(p.session, "ink", true):put("  /  ", "muted"):put(p.window, "soft")
       add():put("● ", tone(p)):put(Model.status(p), tone(p), true):put("   " .. (p.program or p.name), "soft")
+      assignment(p)
       if p.detail and p.detail ~= "" then
         wrap(p.detail, "ink", math.max(1, math.min(3, height - #out)))
+      end
+      if not link then
+        visitors(t, true)
       end
     elseif t.unavailable then
       section("REX")
@@ -247,6 +377,7 @@ local function inspector(app, n, width, height)
         other = "s opens " .. count(#windows, "configured tab") .. " in a session."
       end
       add():put(other, "muted")
+      visitors(t, true)
     end
     if not t.unavailable and #out < height - 2 then
       local files = info.files
@@ -310,9 +441,18 @@ local function hint(app, width)
     local action = n and n.kind == "repo" and (app.nav.open[n.id] and "Fold" or "Expand")
       or (n and n.target and "Resume" or "Open")
     key("↵", action)
+    if app.nav.completed > 0 then
+      if app.nav.waiting > 0 then
+        key("!", "Waiting")
+      end
+      key("d", "Done")
+      if Model.reviewable(n) then
+        key("D", "Dismiss")
+      end
+    end
     key("/", "Find")
     key("i", app.details and "Tree" or "Info")
-    if app.nav.waiting > 0 then
+    if app.nav.waiting > 0 and app.nav.completed == 0 then
       key("!", "Waiting")
     end
     if app.opts.create ~= false then
@@ -364,8 +504,12 @@ local function sheet(app, w, h)
     add("s", "Use a session")
     add("i", "Toggle details")
     add("!   Tab", "Next waiting pane")
+    if app.opts.completions then
+      add("d", "Preview next Done")
+      add("D", "Dismiss this result")
+    end
     if app.demo then
-      add("]   [", "Jump and return")
+      add("]  m  [", "Waiting, Done, back")
     end
     add("/", "Search all groups")
     add("Esc", "Clear or cancel")
@@ -376,6 +520,7 @@ local function sheet(app, w, h)
     add("Click", "Select, again opens")
     add("q", "Close browser")
     add("‹", "Current checkout")
+    add("↗", "Assigned or linked agent")
     app.help_pages = math.ceil(#rows / h)
     app.help_page = math.min(app.help_page or 1, app.help_pages)
     local offset = (app.help_page - 1) * h
@@ -524,10 +669,19 @@ function M.frame(app, width, height)
     end
     if not app.details and p and p.needs_input and width < 44 then
       info:put(Model.status(p), "sun", true):put("  " .. (p.program or p.name), "soft")
-    elseif not wide and not app.details and p and p.waiting > 0 and p.detail and p.detail ~= "" then
-      -- Surface the question while moving through the narrow sidebar.
+    elseif not wide and not app.details and p and (p.waiting > 0 or p.completion) and p.detail and p.detail ~= "" then
+      -- Surface the question or result while moving through the narrow sidebar.
       -- The full path, checkout and program remain available with i.
       info:put(p.detail, tone(p), true, info.left - 1)
+    elseif not wide and not app.details and p and t and (p.assignment or active.kind == "link") then
+      -- Lead with what the row cannot show: where the pane really is.
+      local text = placed(p, active.kind == "link")
+      local _, stop = text:find(" · Terminal ", 1, true)
+      if stop then
+        info:put(text:sub(1, stop), "iris"):put(text:sub(stop + 1), "soft")
+      else
+        info:put(text, "iris")
+      end
     else
       info:put(place, "soft", false, info.left - Text.width(index) - 1):right(index, "muted")
     end

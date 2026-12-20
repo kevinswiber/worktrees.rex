@@ -54,12 +54,21 @@ function M.resolve(tree, target)
   if not target then
     return live[1]
   end
+  if target.exact then
+    -- A link names one pane, even when its tab last focused another.
+    live = {}
+    for _, tab in ipairs(tree.children) do
+      for _, p in ipairs(tab.children) do
+        live[#live + 1] = p
+      end
+    end
+  end
   for _, p in ipairs(live) do
     if
       p.id == target.id
       and p.session_id == target.session_id
       and p.window_id == target.window_id
-      and p.focused == target.focused
+      and (target.exact or p.focused == target.focused)
     then
       return p
     end
@@ -67,7 +76,7 @@ function M.resolve(tree, target)
   return nil, "The selected pane or its focus changed. Reopen Worktrees."
 end
 
-local function item(tree, owner, p, explicit)
+local function item(tree, owner, p, explicit, exact)
   return {
     kind = "tree",
     id = tree.id,
@@ -80,8 +89,24 @@ local function item(tree, owner, p, explicit)
       session_id = p.session_id,
       window_id = p.window_id,
       focused = p.focused,
+      assignment = p.assignment,
       explicit = explicit,
+      exact = exact,
     },
+  }
+end
+
+-- A row for an agent that reported this checkout while its pane lives under
+-- another one. The checkout's own row keeps its usual Open or Resume.
+function M.link_row(repo, tree, link)
+  local p = link.target
+  local home = Model.tree(p)
+  local agent = Text.clean(p.assignment and p.assignment.agent or p.program or p.name)
+  return {
+    icon = "terminal",
+    title = Text.clean(repo.name .. " / " .. tree.name .. "  ↗ " .. agent),
+    subtitle = Text.clean("Works from " .. home.parent.name .. " / " .. home.name),
+    detail = "Linked agent",
   }
 end
 
@@ -94,6 +119,101 @@ local function ask(prompt)
     error(Text.clean(detail or reason or "Worktree picker unavailable"), 0)
   end
   return choice
+end
+
+-- This changes grouping for one running program. No terminal input, tab
+-- creation or focus change is needed, even for a different repository.
+function M.assignment(nav, program, allow_path)
+  local items, choices = {}, {}
+  local manual, report = program.assignment, program.report
+  items[1] = {
+    id = "follow",
+    icon = "terminal",
+    title = "Follow terminal directory",
+    subtitle = Text.short(program.dir),
+    detail = ((manual and manual.follow) or not (manual or report)) and "Current" or nil,
+  }
+  if report then
+    -- Offered only when an agent has reported. Choosing it drops the manual choice.
+    items[2] = {
+      id = "agent",
+      icon = "terminal",
+      title = "Follow " .. Text.clean(report.agent or program.label or program.name) .. "'s report",
+      subtitle = Text.short(report.path),
+      detail = not manual and "Current" or nil,
+    }
+  end
+  for _, repo in ipairs(nav.repos) do
+    for _, tree in ipairs(repo.children) do
+      if not tree.unavailable then
+        local id = "tree-" .. #items
+        items[#items + 1] = {
+          id = id,
+          icon = "branch",
+          title = Text.clean(repo.name .. " / " .. tree.name),
+          subtitle = Text.short(tree.path),
+          detail = manual and manual.path == tree.path and "Assigned" or nil,
+        }
+        choices[id] = tree
+      end
+    end
+  end
+  assert(#items <= 2000, "Too many worktrees. Narrow the configured repositories.")
+  local choice = ask({
+    title = "Assign " .. Text.clean(program.name) .. " to Worktree",
+    placeholder = allow_path and "Choose a checkout or enter its path" or "Choose a checkout",
+    allow_other = allow_path,
+    items = items,
+  })
+  if choice == nil then
+    return
+  elseif choice == "follow" then
+    return false
+  elseif choice == "agent" and report then
+    return "agent"
+  elseif allow_path and type(choice) == "table" and type(choice.text) == "string" then
+    local path, why = Git.root(choice.text)
+    assert(path, Text.clean(why or "Use an absolute checkout path or ~/…"))
+    local repo, problem = Git.list(path)
+    assert(repo, Text.clean(problem or "Cannot list worktrees"))
+    local tree = assert(Git.find(repo, path), "Choose a registered checkout.")
+    tree.parent = repo
+    return tree
+  end
+  return assert(choices[choice], "Unknown checkout. Choose again.")
+end
+
+-- The agent showed a code in its own pane. The user, focused on that pane,
+-- confirms it here. Nothing else decides which pane an agent runs in.
+function M.pair(program, requests, now)
+  local items, choices = {}, {}
+  for _, request in ipairs(requests) do
+    local minutes = math.floor(((now or os.time()) - request.created) / 60)
+    local wants = "Links this pane, no checkouts yet"
+    if request.primary then
+      wants = Text.short(request.primary.path)
+      if #request.related > 0 then
+        wants = wants .. "  + " .. #request.related .. " related"
+      end
+    end
+    items[#items + 1] = {
+      id = request.code,
+      icon = "terminal",
+      title = request.code .. " · " .. Text.clean(request.agent or "agent"),
+      subtitle = Text.clean(wants),
+      detail = minutes < 1 and "Just now" or (minutes .. " min ago"),
+    }
+    choices[request.code] = request
+  end
+  assert(#items > 0, "No agent is waiting to pair. Ask it to report its worktrees, then try again.")
+  local choice = ask({
+    title = "Pair " .. Text.clean(program.label or program.name) .. " with the agent showing this code",
+    placeholder = "Choose the code shown in this pane",
+    items = items,
+  })
+  if choice ~= nil then
+    return assert(choices[choice], "Unknown code. Ask the agent to report again.")
+  end
 end
 
 local function resume(tree, owner)
@@ -219,12 +339,14 @@ end
 
 function M.choose(nav, session, can_create)
   local current = Model.repo(nav.current)
-  local items, choices = {}, {}
+  local items, choices, trees = {}, {}, 0
   local function add(repo)
     local owner = M.owner(repo, session)
     for _, tree in ipairs(repo.children) do
       if not tree.unavailable then
-        local id = "tree-" .. (#items + 1)
+        -- Number checkouts on their own, so a link row never renames one.
+        trees = trees + 1
+        local id = "tree-" .. trees
         local count = #targets(tree)
         local action = owner and "New tab" or "Open project"
         if count > 1 then
@@ -240,6 +362,12 @@ function M.choose(nav, session, can_create)
           detail = action,
         }
         choices[id] = { tree = tree, owner = owner }
+        for _, link in ipairs(Model.links(tree)) do
+          local row = M.link_row(repo, tree, link)
+          row.id = "link-" .. trees .. "-" .. (#items + 1)
+          items[#items + 1] = row
+          choices[row.id] = { link = link }
+        end
       end
     end
   end
@@ -268,6 +396,11 @@ function M.choose(nav, session, can_create)
     return create(nav, session, choice.text)
   end
   local selected = assert(choices[choice], "Unknown checkout. Reopen Worktrees.")
+  if selected.link then
+    local p = selected.link.target
+    local home = Model.tree(p)
+    return item(home, M.owner(home.parent, session), p, true, true)
+  end
   return resume(selected.tree, selected.owner)
 end
 
