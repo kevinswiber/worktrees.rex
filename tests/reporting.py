@@ -677,6 +677,19 @@ def pairing(s, lab, repo, linked, other, launch, sid, shell, one, two):
     under(lab.model(sid, shell), three)
     code, result = lab.outside("set", linked, thread=first)
     assert code == 0 and result["method"] == "paired", result
+
+    # The same conversation through a tool call under the pane. The process
+    # tree finds the pane, and the pairing has to survive that call.
+    code, result = lab.tool(sid, three, "set", other, "--id", first)
+    assert code == 0 and result["method"] == "ancestry", result
+    assert lab.report(three)["method"] == "paired", lab.report(three)
+    code, shown = lab.outside("show", thread=first)
+    assert code == 0 and shown["method"] == "paired" and shown["active"], shown
+    code, result = lab.tool(sid, three, "clear", "--id", first)
+    assert code == 0 and "primary" not in lab.report(three), result
+    under(lab.model(sid, shell), three)
+    code, result = lab.outside("set", linked, thread=first)
+    assert code == 0 and result["method"] == "paired", result
     print(
         "PASS  A caller outside every pane gets a code, the user confirms it in the pane, and later reports need no code."
     )

@@ -334,6 +334,15 @@ local function manual(st, pane)
   end
 end
 
+-- A pairing the user confirmed belongs to the conversation. It stays
+-- however this one call found the pane.
+local function confirmed(st, pane, who)
+  local old = who.conv and State.report(st.instance_id, pane.block_id, pane.fg)
+  if old and old.method == "paired" and old.conv == who.conv then
+    return old
+  end
+end
+
 local commands = {}
 
 function commands.set(args, st)
@@ -368,7 +377,7 @@ function commands.set(args, st)
     program = pane.fg.name,
     agent = who.agent,
     conv = who.conv,
-    method = pane.method,
+    method = confirmed(st, pane, who) and "paired" or pane.method,
     at = at,
     primary = where.primary,
     related = where.related,
@@ -415,8 +424,8 @@ function commands.clear(args, st)
     result.lines = { "No pane is linked to this agent. Nothing to clear." }
     return M.exit.ok, result
   end
-  local old = State.report(st.instance_id, pane.block_id, pane.fg)
-  if old and old.method == "paired" and old.conv == who.conv and pane.method == "paired" then
+  local old = confirmed(st, pane, who)
+  if old then
     -- Keep the pairing. Only the checkouts go.
     State.save_report(pane.block_id, {
       instance = st.instance_id,
