@@ -415,6 +415,38 @@ if several links per checkout crowd the tree, or if people expect a link
 to count toward waiting totals. The [model spec](../tests/report_spec.lua)
 and the reporting tests check counts, stops and both routes to the pane.
 
+## 16. Call an unnamed tab by its program and title · Trial
+
+Rex names a process by its file. Claude Code’s file is a version number, so
+three agents in three checkouts all read `2.1.353`. Rex also gives a new tab
+a placeholder such as `Window 9c5dbbb2`, and the tree showed that same file
+name in its place.
+
+Take the program’s name from the first of `script`, `argv0` and `name`, as
+Rex’s own description of a process suggests. That gives `claude`. For a tab
+with a placeholder name, also ask for the terminal title. Use it when the
+foreground process set it, matching both the PID and the name. The row reads
+`claude · Fix the parser`. The program comes first so a narrow row still
+says which agent it is. The picker puts the title first and the program in
+the second line.
+
+A tab you named keeps its name, and its title is never read. A shell’s title
+is skipped because it repeats the directory the tree already shows. One
+leading mark is dropped, such as a spinner frame, along with Codex’s `[ ! ]`
+and `[ . ]`. Otherwise the row would change with every refresh.
+
+The title is shown and can be searched. It never places a pane, picks a
+destination or reaches a file, so decisions 12 and 14 stand. Decision 9
+still reads only the request flag from a Codex title.
+
+The cost is one more request for each pane in an unnamed tab, in the picker
+too. There is a fixed list of shell names and a guess about which leading
+characters are decoration. A title is the program’s own text and can say
+anything. Revisit this if Rex names a tab after its program, if titles
+change too often to find a pane by, or if the list of shells keeps growing.
+The [host spec](../tests/host_spec.lua) checks names, owners, marks and
+shells. The [view spec](../tests/spec.lua) checks the row and the search.
+
 ## What would change the decision
 
 Try **Worktrees…** with one existing split, two tabs for the same checkout,

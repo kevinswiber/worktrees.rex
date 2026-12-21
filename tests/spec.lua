@@ -434,4 +434,35 @@ for _, k in ipairs({ "!", "i", "i", "?", "?", "/", "esc", "n" }) do
     frame(a, size[1], size[2])
   end
 end
+-- A pane called by its program's own title: the program leads, and the
+-- title finds it in a search, whether the row is a tab or a pane in a split.
+do
+  local titled = App.new({ demo = true })
+  local single, split
+  for _, n in pairs(titled.nav.index) do
+    if n.kind == "tab" and n.panes == 1 and not n.target.assignment and not single then
+      single = n
+    elseif n.kind == "tab" and n.panes > 1 and not split then
+      split = n
+    end
+  end
+  assert(single and split, "The demo needs a single tab and a split tab")
+  single.name, single.target.name, single.target.title = "Fix the parser", "claude", "Fix the parser"
+  single.target.program = nil
+  local second = split.children[2]
+  second.title, second.program = "Other thread", "codex"
+  key(titled, "/")
+  titled:handle("paste", "fix the par")
+  local out = frame(titled, 120, 27)
+  assert(out:find("claude · Fix the parser", 1, true), out)
+  assert(not out:find("Other thread", 1, true))
+  titled:handle("esc")
+  key(titled, "/")
+  titled:handle("paste", "other thr")
+  out = frame(titled, 120, 27)
+  assert(out:find("codex · Other thread", 1, true), out)
+  -- An untitled row is unchanged.
+  second.title = nil
+  eq(#titled.nav:rows_for("other thr"), 0)
+end
 print("PASS  Git records, input safety, nested navigation, activity, layout and demo creation")

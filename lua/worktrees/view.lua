@@ -211,8 +211,13 @@ local function row(nav, n, width, selected, plain, create)
   end
   local color = selected and "paper" or (n.kind == "repo" and "iris" or (n.kind == "tree" and "ink" or "soft"))
   local label = n.program or n.name
+  -- A pane called by its program's own title says which program first.
+  local titled = n.kind == "pane" and n or (n.kind == "tab" and n.panes == 1 and n.target) or nil
+  if titled and titled.title then
+    label = (n.kind == "pane" and label or titled.name) .. " · " .. titled.title
+  end
   if n.kind == "tab" and n.parent.multi then
-    label = n.session .. " / " .. n.name
+    label = n.session .. " / " .. label
   end
   if n.kind == "link" then
     local p = n.target
