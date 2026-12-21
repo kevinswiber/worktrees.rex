@@ -283,7 +283,8 @@ local function create_browser(config, ctx, opts, revision)
     "--args",
     encoded,
   }
-  local bounds = { 0.05, 0.07, 0.90, 0.86 }
+  -- The browser fills the tab unless the user asks for a strip beside their work.
+  local bounds = { 0, 0, 1, 1 }
   if config.sidebar and not config.bounds then
     local size = rex.call("com.superlogical.terminal.size", { session_id = ctx.session_id, block_id = ctx.block_id })
     -- Keep at least 46 columns when possible. A narrow phone may need

@@ -92,6 +92,13 @@ local function viewer(b, res)
   return res and res.child and res.child.argv0 == "worktrees.rex:" .. b.block_id
 end
 
+-- Rex names a process by its file. Claude Code's file is a version number,
+-- so prefer the name it was started with.
+function M.program(fg)
+  local name = Text.basename(fg.script or fg.argv0 or fg.name or ""):gsub("^%-", "")
+  return Text.clean(name ~= "" and name or fg.name or "program")
+end
+
 local function process(sid, b)
   local res = terminal(sid, b.block_id, "process")
   if not res then
@@ -104,14 +111,36 @@ local function process(sid, b)
   if not proc or not proc.cwd or proc.cwd:sub(1, 1) ~= "/" then
     return
   end
-  return proc.cwd, Text.basename(proc.script or proc.name or b.label or "Shell"), res.foreground
+  local named = proc.script or proc.argv0 or proc.name
+  return proc.cwd, named and M.program(proc) or Text.basename(b.label or "Shell"), res.foreground
 end
 
--- Rex names a process by its file. Claude Code's file is a version number,
--- so prefer the name it was started with.
-function M.program(fg)
-  local name = Text.basename(fg.script or fg.argv0 or fg.name or ""):gsub("^%-", "")
-  return Text.clean(name ~= "" and name or fg.name or "program")
+-- A shell titles its pane with the directory, which the tree already shows.
+local shells = {}
+for name in ("sh bash zsh fish dash ksh csh tcsh nu pwsh xonsh elvish"):gmatch("%S+") do
+  shells[name] = true
+end
+
+-- What the pane's program calls its work, such as an agent's name for the
+-- conversation. Only a title this foreground process set counts. Agents put
+-- an animated mark in front. Drop it so the label holds still. The text is
+-- shown and searched. It never chooses a pane or a checkout.
+function M.title(sid, block, fg)
+  if not fg or type(fg.pid) ~= "number" or fg.pid <= 0 or not fg.name or shells[M.program(fg)] then
+    return
+  end
+  local t = terminal(sid, block, "title")
+  local owner = t and t.owner
+  if not owner or owner.pid ~= fg.pid or owner.name ~= fg.name or type(t.title) ~= "string" then
+    return
+  end
+  -- U+2500 to U+28FF: shapes, dingbats and braille spinners. Then Codex's
+  -- two frames of a request marker.
+  local title = Text.clean(t.title):gsub("^\226[\148-\163][\128-\191] +", "")
+  title = title:gsub("^%[ [!.] %] ", ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if title ~= "" then
+    return title
+  end
 end
 
 local function identifier(text)
@@ -226,9 +255,12 @@ local function panes(opts, st, warnings)
           if b.block_id ~= opts.viewer and local_block(st, b) and not b.availability then
             local dir, program, fg, browser = process(s.session_id, b)
             if dir then
-              local title = w.label or "Terminal"
+              -- Rex gives an unnamed tab a placeholder. Use what the
+              -- program calls its work, else the program itself.
+              local title, own = w.label or "Terminal", nil
               if title:match("^Window %x+$") or title:match("^%s*$") then
-                title = program
+                own = M.title(s.session_id, b.block_id, fg)
+                title = own or program
               end
               local p = {
                 session_id = s.session_id,
@@ -240,6 +272,7 @@ local function panes(opts, st, warnings)
                 tab_index = tab_index,
                 pane_index = pane_index,
                 name = program,
+                title = own,
                 dir = dir,
                 current = b.block_id == opts.origin,
                 active = w.window_id == v.active_window_id,

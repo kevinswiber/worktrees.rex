@@ -217,6 +217,8 @@ local function matches(n, query)
     .. (n.program or "")
     .. " "
     .. (n.assignment and n.assignment.agent or "")
+    .. " "
+    .. (n.title or "")
   if n.kind == "link" then
     -- Find a linked agent by its own name or by the checkout it works from.
     local p = n.target

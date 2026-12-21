@@ -223,6 +223,86 @@ do
   runtime.call = call
 end
 print("PASS  Codex title ownership, both blink phases, stale question and explicit status precedence")
+-- Rex names Claude Code by its file, a version number. An unnamed tab is
+-- called by what its program was started as, then by the title it set.
+do
+  local proc = { name = "2.1.353", argv0 = "claude", pid = 77, cwd = dirs.agent }
+  local owner = { name = "2.1.353", pid = 77 }
+  local title = { title = "Fix the parser", owner = owner }
+  local reads = 0
+  runtime.call = function(method, args)
+    if args.block_id == "agent" then
+      if method == pane .. ".process" then
+        return { foreground = proc }
+      elseif method == pane .. ".title" then
+        reads = reads + 1
+        return title
+      end
+    end
+    return call(method, args)
+  end
+  local function agent()
+    return assert(Host.scan(opts):waiting_after("mine"))
+  end
+  -- A tab the user named keeps its name, and nothing reads the title.
+  local named = agent()
+  assert(named.name == "claude" and named.window == "Review" and not named.title and reads == 0)
+  other.label = "Window 9ac51d00"
+  local p = agent()
+  assert(p.name == "claude" and p.window == "Fix the parser" and p.title == "Fix the parser" and reads == 1)
+  -- The picker reads it too. It is a name, not an activity check.
+  opts.picker = true
+  assert(Host.scan(opts).index["pane:agent"].window == "Fix the parser")
+  opts.picker = nil
+  -- An animated mark in front would change with every refresh.
+  for text, shown in pairs({
+    ["⠴ Create perf worktree | hubble.rex"] = "Create perf worktree | hubble.rex",
+    ["✳ Review"] = "Review",
+    ["● [ ! ] Action Required | repo"] = "Action Required | repo",
+    ["[ . ] Action Required"] = "Action Required",
+    -- Text.clean replaces a control character. The escape cannot run.
+    ["  padded \27[31m "] = "padded \239\191\189[31m",
+    ["é first"] = "é first",
+    ["工作树"] = "工作树",
+  }) do
+    title.title = text
+    local live = agent()
+    assert(live.window == shown and live.title == shown, text .. " -> " .. tostring(live.window))
+  end
+  -- Nothing usable: the program's name stands in.
+  for _, text in ipairs({ "", "   ", "⠴ ", 7 }) do
+    title.title = text
+    local live = agent()
+    assert(live.window == "claude" and not live.title, tostring(text))
+  end
+  title.title = "Fix the parser"
+  for _, stale in ipairs({ false, {}, { pid = 78, name = "2.1.353" }, { pid = 77, name = "fish" } }) do
+    title.owner = stale or nil
+    local live = agent()
+    assert(live.window == "claude" and not live.title)
+  end
+  title.owner = owner
+  local whole = title
+  title = nil
+  assert(agent().window == "claude")
+  title = whole
+  -- A shell's title is its directory. Never ask for it.
+  reads = 0
+  for argv0, name in pairs({ ["-zsh"] = "zsh", ["/opt/homebrew/bin/fish"] = "fish", bash = "bash" }) do
+    proc.name, proc.argv0, owner.name = name, argv0, name
+    local live = agent()
+    assert(live.name == name and live.window == name and not live.title, argv0)
+  end
+  assert(reads == 0)
+  -- A script outranks the interpreter. Without a PID nothing owns a title.
+  proc.name, proc.argv0, proc.script, owner.name = "node", "node", "/opt/tools/serve.js", "node"
+  assert(agent().name == "serve.js" and agent().window == "Fix the parser")
+  proc.pid = nil
+  assert(agent().window == "serve.js" and reads == 2)
+  other.label = "Review"
+  runtime.call = call
+end
+print("PASS  program names from argv0, own titles for unnamed tabs, animated marks, stale owners and shells")
 -- A new task can finish in the same block between a scan and any action.
 do
   local working = { state = "done" }

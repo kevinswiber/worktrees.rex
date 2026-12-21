@@ -38,7 +38,7 @@ For just this command, use the following local spec with [Clutch](https://github
 
 The tree is still available for comparison. Fold a repo down to one row or expand it into checkouts, tabs and split panes. Waiting agents show up even when their checkout is folded.
 
-**Browse Worktrees** opens one floating browser per tab. Run it again to bring the same pane to the front and give it keyboard focus, even if you minimized it. Your search and selection stay in place. Close it with `q` to start a fresh browser next time.
+**Browse Worktrees** opens one floating browser per tab. It fills the tab. Set `sidebar = true` for a strip on the left instead. Run it again to bring the same pane to the front and give it keyboard focus, even if you minimized it. Your search and selection stay in place. Close it with `q` to start a fresh browser next time.
 
 The browser uses your terminal’s foreground, background and ANSI palette. The highlighted row swaps the foreground and background. With `NO_COLOR` set in the viewer’s environment, `▎>` marks the selection in plain text. The offline tree preview uses sample colors matched to your browser’s light or dark appearance.
 
@@ -215,7 +215,7 @@ Add this local spec to the list you pass to `require("clutch").setup` and reload
   dir = "~/src/worktrees.rex",
   opts = {
     repos = { "~/src/clutch.rex", "~/src/session-names.rex", "~/src/workspaces.rex", "~/src/native.rex" },
-    sidebar = true,             -- leave out for a centered browser
+    -- sidebar = true,         -- a strip on the left instead of the whole tab
     key = "ctrl+cmd+g",
     jump_key = "ctrl+cmd+k",
     next_key = "ctrl+cmd+n",
@@ -263,6 +263,7 @@ Every pane starts in the chosen checkout. A pane without a command uses the norm
 - **Worktrees…** skips activity checks, retries missing process directories once and rechecks focus and checkout identity after selection. It keeps only the last successful creation IDs per checkout in the running config to distinguish quick reopens from retries. By default, placement follows live terminal directories. [An explicit assignment](#when-an-agent-works-in-a-different-checkout) overrides that default for one program in one pane. An [agent report](#let-an-agent-report-its-checkouts) does the same when you have made no choice for that pane.
 - Rex program status reports (OSC 7501) supply activity in the tree. A blocked or failed pane counts once even when it reports several tasks.
 - For a working Codex pane, Worktrees also recognizes both frames of the `Action Required` terminal title. The title and status must belong to the foreground Codex process. Worktrees reads no terminal output and saves no title. If the title is disabled or ownership is unavailable, only the reported status applies. See [decision 9](docs/decisions.md#9-recognize-input-requests-while-codex-works--accepted).
+- A tab you haven’t named is listed by its program and that program’s own title, such as `claude · Fix the parser`. The program is the name it was started with, since Rex names Claude Code by its file, a version number. The title counts only when the foreground process set it. A shell’s title is skipped because it repeats the directory. A leading spinner or mark is dropped so the row holds still. The title is shown and searched. It never places a pane and is never saved. See [decision 16](docs/decisions.md#16-call-an-unnamed-tab-by-its-program-and-title--trial).
 - An agent report applies only to a pane confirmed by the process tree, the program’s resume record or a code you picked. Each refresh rechecks the program and the checkouts. Reports reach the tree on the next refresh, about two seconds while it is open. The reporting command is a one-shot `rex do` script.
 - While browsing or searching, the viewer checks for changes to panes, directories and program status about every two seconds. It reuses the Git inventory for unchanged directories for about 14 seconds. Press `r` for an immediate refresh. Updates pause during branch review.
 - Live updates keep the selected row by ID. When the row disappears or its destination changes, check the new highlight and press Enter again. Opening a destination rechecks its identity, checkout and source view. A session rename alone does not disturb a match.
