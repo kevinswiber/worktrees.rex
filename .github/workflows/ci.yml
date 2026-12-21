@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks (StyLua, Luacheck, ShellCheck, Lua specs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Luacheck, ShellCheck, LuaJIT and Lua 5.4
+        run: sudo apt-get update && sudo apt-get install -y lua-check shellcheck luajit lua5.4
+
+      - name: Install StyLua
+        env:
+          STYLUA_VERSION: 2.6.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/stylua"
+          curl -fsSL -o "$RUNNER_TEMP/stylua/stylua.zip" "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip"
+          unzip -q "$RUNNER_TEMP/stylua/stylua.zip" -d "$RUNNER_TEMP/stylua"
+          chmod +x "$RUNNER_TEMP/stylua/stylua"
+          echo "$RUNNER_TEMP/stylua" >> "$GITHUB_PATH"
+
+      - name: Show tool versions
+        run: |
+          stylua --version
+          luacheck --version | head -n 1
+          shellcheck --version | sed -n 2p
+          luajit -v
+          lua5.4 -v
+
+      - name: Check Lua formatting with StyLua
+        run: stylua --check lua bin/*.lua tests/*.lua tools/preview.lua
+
+      - name: Lint Lua with Luacheck
+        run: luacheck lua bin/*.lua tests/*.lua tools/preview.lua
+
+      - name: Lint shell scripts with ShellCheck
+        run: shellcheck bin/terminal bin/worktrees bin/worktrees-report
+
+      # The specs need no Rex server. The Python tests do, so they stay local.
+      - name: Run the Lua specs on LuaJIT
+        run: |
+          for spec in spec host_spec picker_spec report_spec; do
+            luajit "tests/$spec.lua"
+          done
+
+      - name: Run the Lua specs on Lua 5.4
+        run: |
+          for spec in spec host_spec picker_spec report_spec; do
+            lua5.4 "tests/$spec.lua"
+          done
