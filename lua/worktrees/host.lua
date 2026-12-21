@@ -923,13 +923,49 @@ function M.open(opts, selected, in_session)
   }
 end
 
--- Dismiss only what was on screen. A live update may be in flight.
+-- Rex keeps its own unread mark for a pane and shares it with no one. A
+-- result dismissed here would keep that mark. Ask the app that opened the
+-- browser to mark the pane read. An older app, a script or an app without
+-- Remote Control keeps its mark, and the review here still stands.
+local function mark_read(opts, p)
+  if not opts.app then
+    return false
+  end
+  local told = rex.call("client.perform", {
+    client_id = opts.client,
+    session_id = p.session_id,
+    block_id = p.block_id,
+    action = "client.tab.unread",
+    args = { block_id = p.block_id, window_id = p.window_id, unread = false },
+    timeout_ms = 1800,
+  })
+  return told ~= nil and told.performed_by == opts.client
+end
+
+-- Dismiss only what was on screen. A live update may be in flight. The
+-- third result says whether Rex dropped its own mark as well.
 function M.review(opts, p)
   source(opts)
   local current = { session_id = p.session_id, block_id = p.block_id }
   activity(current, nil, true)
   if not p.completion or current.completion ~= p.completion then
     return nil, "Completion changed. Review the updated list."
+  end
+  local ok, why = State.review(current)
+  if not ok then
+    return nil, why
+  end
+  return true, nil, mark_read(opts, p)
+end
+
+-- Someone ran a Worktrees action from this pane, so its result is on their
+-- screen. Rex has already dropped its own mark there. This is the one visit
+-- outside Worktrees that Rex lets us be sure of.
+function M.seen(session_id, block_id)
+  local current = { session_id = session_id, block_id = block_id }
+  activity(current, nil, true)
+  if not current.completion then
+    return false
   end
   return State.review(current)
 end

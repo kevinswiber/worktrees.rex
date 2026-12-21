@@ -137,10 +137,14 @@ function App:review(n)
     p.completion = nil
     self.nav:recount()
   else
-    local ok, why = Host.review(self.opts, p)
+    local ok, why, told = Host.review(self.opts, p)
     self:refresh()
     if not ok then
       self:warn(why)
+      return
+    end
+    if told then
+      self.message = "Reviewed here and in Rex"
       return
     end
   end
