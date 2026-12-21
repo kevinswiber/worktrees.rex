@@ -217,6 +217,7 @@ the review, ask the app that opened the browser to run its **Mark as Unread**
 action with `unread = false` for that pane. This needs Remote Control. An
 older app, a refusal or a terminal client keeps its mark and the review still
 stands. The message says which happened. Other apps keep their own marks.
+On the Mac app’s 1.0.2 snapshot 2468, `D` cleared the pane’s Done mark.
 
 Rex still tells us nothing when a pane is visited by hand. If Rex exposes
 native read state, revisit the first-run behavior and those visits. The
