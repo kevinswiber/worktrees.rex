@@ -3,7 +3,16 @@
 import json
 import os
 
-from integration import ROOT, Floating, Server, config, fixtures, git, start
+from integration import (
+    ROOT,
+    Floating,
+    Server,
+    config,
+    fixtures,
+    git,
+    start,
+    wait_until,
+)
 from navigation import add
 from picker import block
 
@@ -18,6 +27,13 @@ rex.call = function(method, args)
       client = { client_id=args.client_id, connection_state="connected", info={kind="app", platform="macos"} },
       actions = {{ kind="client", name="session.select" }},
     }
+  elseif method == "client.perform" and args.action == "client.tab.unread" then
+    assert(args.client_id==rex.args.client)
+    if not io.open(dir.."/allow", "r") then return nil, "Remote Control disabled" end
+    local read = assert(io.open(dir.."/read","w"))
+    read:write(rex.json.encode({session_id=args.session_id, block_id=args.block_id, args=args.args}))
+    read:close()
+    return { performed_by = args.client_id }
   elseif method == "client.perform" then
     assert(args.action=="session.select" and args.block_id==os.getenv("REX_BLOCK"))
     assert(args.client_id==rex.args.client)
@@ -40,7 +56,8 @@ end
 
 def check():
     spec = config(bool(os.environ.get("CLUTCH"))).replace(
-        "local opts={", 'local opts={root=os.getenv("TEST_APP"),sidebar=true,'
+        "local opts={",
+        'local opts={root=os.getenv("TEST_APP"),sidebar=true,completions=true,',
     )
     server = Server(APP + spec)
     base = server.root
@@ -186,6 +203,63 @@ def check():
         }
         print(
             "PASS  First-time Enter makes the new tab visible in both the app and the session."
+        )
+
+        # The app keeps its own unread mark. Dismissing asks it to drop that
+        # mark, and the review stands when the app refuses.
+        checks = add(
+            s,
+            sid,
+            checkout,
+            "Checks",
+            [
+                "/bin/sh",
+                "-c",
+                r'while true; do printf "\033]7501;state=done:app=review:msg=T2s/\007"; read -r next || break; done',
+            ],
+        )
+        result = checks["block_ids"][0]
+        receipt = (
+            base / "state/rex/worktrees.rex" / ("done-" + result.split(":")[1] + ".json")
+        )
+
+        def stamp():
+            return s.api(
+                "com.superlogical.terminal.program_status",
+                session_id=sid,
+                block_id=result,
+            )["records"][0]["updated_at"]
+
+        def dismiss(message):
+            panel = Floating(s, sid, active()["focused_block_id"], origin="key")
+            panel.expect("1 done")
+            panel.send("d")
+            panel.expect("D Dismiss")
+            panel.send("D")
+            panel.expect(message)
+            panel.send("q")
+            panel.closed()
+            assert json.loads(receipt.read_text()) == {"timestamps": stamp()}
+
+        dismiss("Reviewed here and in Rex")
+        assert json.loads((base / "read").read_text()) == {
+            "session_id": sid,
+            "block_id": result,
+            "args": {
+                "block_id": result,
+                "window_id": checks["window_id"],
+                "unread": False,
+            },
+        }
+        (base / "read").unlink()
+        (base / "allow").unlink()
+        old = stamp()
+        s.call("send", "-s", sid, "-b", result, "\r")
+        wait_until(stamp, lambda now: now != old)
+        dismiss("Reviewed in Worktrees")
+        assert not (base / "read").exists()
+        print(
+            "PASS  Dismissing marks the pane read in the app. A refusal still reviews it in Worktrees."
         )
 
 

@@ -341,6 +341,69 @@ do
   runtime.call = call
 end
 print("PASS  Opt-in Done, per-pane counts, status priority and stale dismissal, open and jump")
+-- Rex keeps its own unread mark. Dismissing asks the app to drop it, and a
+-- pane the user runs an action from counts as read here.
+do
+  local State = require("worktrees.state")
+  local original, saved, broken = State.review, {}, false
+  State.review = function(p)
+    if broken then
+      return nil, "Could not save the review."
+    end
+    saved[#saved + 1] = p.block_id .. " " .. p.completion
+    return true
+  end
+  local stamp = "2026-12-18T03:04:05Z"
+  local records = { { state = "done", updated_at = stamp } }
+  local told, answer = {}, { performed_by = "app1" }
+  runtime.call = function(method, args)
+    if method == pane .. ".program_status" and args.block_id == "agent" then
+      return { records = records }
+    elseif method == "client.perform" then
+      told[#told + 1] = args
+      return answer
+    end
+    return call(method, args)
+  end
+  opts.completions = true
+  local finished = assert(Host.scan(opts):completed_after("mine"))
+  -- A terminal client or a script has no mark to drop.
+  local ok, why, read = Host.review(opts, finished)
+  assert(ok and not why and read == false and #told == 0 and saved[1] == "agent " .. stamp)
+  opts.app = true
+  ok, why, read = Host.review(opts, finished)
+  assert(ok and not why and read == true and #told == 1 and #saved == 2)
+  local sent = told[1]
+  assert(sent.client_id == "app1" and sent.session_id == "rest" and sent.block_id == "agent")
+  assert(sent.action == "client.tab.unread" and sent.timeout_ms == 1800)
+  assert(sent.args.block_id == "agent" and sent.args.window_id == "second" and sent.args.unread == false)
+  -- Another client's answer, a refusal and an older app leave the review standing.
+  answer = { performed_by = "app2" }
+  ok, why, read = Host.review(opts, finished)
+  assert(ok and not why and read == false and #told == 2)
+  answer = nil
+  ok, why, read = Host.review(opts, finished)
+  assert(ok and not why and read == false and #told == 3 and #saved == 4)
+  -- A review that was not saved leaves Rex alone.
+  broken = true
+  ok, why, read = Host.review(opts, finished)
+  assert(not ok and why:find("Could not save", 1, true) and read == nil and #told == 3)
+  broken = false
+  opts.app = nil
+
+  -- A visit from the pane itself. Nothing is pending in a pane without Done.
+  saved = {}
+  assert(Host.seen("rest", "agent") == true and saved[1] == "agent " .. stamp)
+  assert(Host.seen("start", "mine") == false and #saved == 1)
+  records[1].state = "working"
+  assert(Host.seen("rest", "agent") == false and #saved == 1)
+  records[1].state = "done"
+  assert(#told == 3)
+  opts.completions = nil
+  State.review = original
+  runtime.call = call
+end
+print("PASS  Dismissal marks the pane read in the app that asked, and a visit from the pane reviews it")
 -- The app may be showing a different tab from the server's active window.
 -- Selecting a tab can restore its last split, so select before focusing.
 do
@@ -528,3 +591,31 @@ assert(#focus == before)
 Host.recover_browser(opts)
 assert(#focus == before + 1 and focus[#focus].block_id == "viewer")
 print("PASS  Browser can draw before focus, with stale, expired and foreign focus checks refused")
+
+-- A person who runs an action from a pane is looking at it. Count that pane
+-- as read first, and never let a failed receipt stop the action.
+do
+  local original, visits = Host.seen, {}
+  Host.seen = function(sid, bid)
+    visits[#visits + 1] = sid .. " " .. bid
+    error("The receipt could not be saved")
+  end
+  local function run(origin, server)
+    local ctx = { session_id = "start", block_id = "mine", client_id = "app9", origin = origin, server = server }
+    return pcall(actions.worktrees_return, ctx, {})
+  end
+  local function nowhere(origin)
+    local ran, stayed = run(origin)
+    return ran and stayed.moved == false and stayed.reason == "No return point for this pane"
+  end
+  -- Completions are off in the setup above.
+  assert(nowhere("key") and #visits == 0)
+  require("worktrees").setup({ discover = false, root = "/mock", completions = true })
+  assert(nowhere("key") and #visits == 1 and visits[1] == "start mine")
+  assert(nowhere("palette") and #visits == 2)
+  -- A script or the CLI can name a pane nobody is looking at.
+  assert(nowhere("api") and nowhere("cli") and nowhere(nil) and #visits == 2)
+  assert(not run("key", "remote") and #visits == 2)
+  Host.seen = original
+end
+print("PASS  A key or palette action reviews the pane it was run from. Scripts and remote servers do not")

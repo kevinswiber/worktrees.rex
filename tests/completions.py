@@ -182,19 +182,29 @@ def check():
         )
         seen(third)
         fourth = again()
-        no_jump(result)
+        # A script can name a pane nobody is looking at.
+        scripted = s.api(
+            "client.action",
+            session_id=sid,
+            block_id=result,
+            origin="cli",
+            action="worktrees_done",
+        )
+        assert not scripted["result"]["moved"] and not scripted["client_actions"]
+        assert scripted["result"]["reason"] == "Already at the only new completion"
         assert json.loads(receipt.read_text())["timestamps"] == third["updated_at"]
+        no_jump(result)
+        seen(fourth)
+        fifth = again()
         panel = Floating(s, sid, result)
-        panel.expect("1 done")
+        panel.expect("✓ Done")
         panel.send("d")
-        panel.expect("D Dismiss")
-        panel.send("D")
-        panel.expect("Reviewed in Worktrees")
+        panel.expect("No new completions")
         panel.send("q")
         panel.closed()
-        seen(fourth)
+        seen(fifth)
         print(
-            "PASS  Enter reviews the exact pane. A shortcut skips the current pane, which can still be dismissed."
+            "PASS  Enter reviews the exact pane. A key or the palette reviews the pane it ran in. A script does not."
         )
 
         more = add(s, sid, repo, "Pipeline", ["/bin/sh", "-c", CHILDREN])["block_ids"][

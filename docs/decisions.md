@@ -201,12 +201,29 @@ focuses the block and queues selection for the client. There is no delivery
 confirmation from the app. Recheck the result before acting. A new report
 can then bring back the dot, while clearing an old one cannot.
 
+A key or palette action runs in the pane the user is looking at. Count
+that as a visit and store the pane’s timestamps before the action runs. It
+is the one visit outside the tree that Rex lets us be sure of. A script or
+the CLI can name any pane, so those count for nothing. A failed save never
+stops the action.
+
 Each pane has its own private file, shared by clients using the same state
 directory. Files contain only timestamps. A missing or unreadable file can
-show a result again. No viewer changes Rex notifications. If Rex exposes
-native read state, revisit the first-run behavior and visits outside
-Worktrees. The [completion tests](../tests/completions.py) exercise repeated
-reports, multiple tasks, dismissal and return on an isolated server.
+show a result again.
+
+Opening a result or jumping to it shows the pane, so the app drops its own
+unread mark. `D` stays in the tree and the mark would remain. After saving
+the review, ask the app that opened the browser to run its **Mark as Unread**
+action with `unread = false` for that pane. This needs Remote Control. An
+older app, a refusal or a terminal client keeps its mark and the review still
+stands. The message says which happened. Other apps keep their own marks.
+
+Rex still tells us nothing when a pane is visited by hand. If Rex exposes
+native read state, revisit the first-run behavior and those visits. The
+[completion tests](../tests/completions.py) exercise repeated reports,
+multiple tasks, dismissal, a visit by key and return on an isolated server.
+The [tab test](../tests/visible_tab.py) scripts the app’s answer to a
+dismissal.
 
 ## 11. Show the selected tab before focusing its pane · Trial
 

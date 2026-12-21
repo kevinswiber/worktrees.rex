@@ -315,6 +315,16 @@ local function completions(config)
   return config.completions == true or type(config.done_key) == "string"
 end
 
+-- A key or the palette runs an action in the pane the user is looking at.
+-- A script or the CLI can name any pane, so those prove nothing. Never let
+-- this stop the action itself.
+local function seen(config, ctx)
+  local shown = ctx.origin == "key" or ctx.origin == "palette"
+  if shown and completions(config) and not ctx.server and ctx.session_id and ctx.block_id then
+    pcall(Host.seen, ctx.session_id, ctx.block_id)
+  end
+end
+
 -- The first process visible in a brand-new terminal can still be Rex's
 -- launcher. Remember just the last creation to bridge that brief interval.
 local last_browser
@@ -343,7 +353,16 @@ end
 function M.setup(opts)
   opts = opts or {}
   local opened = {}
-  rex.action({
+  -- Every action first counts the pane it was run from as visited.
+  local function action(def)
+    local run = def.run
+    def.run = function(ctx, args)
+      seen(opts, ctx)
+      return run(ctx, args)
+    end
+    rex.action(def)
+  end
+  action({
     name = "worktrees_pick",
     title = "Worktrees…",
     category = "Worktrees",
@@ -355,7 +374,7 @@ function M.setup(opts)
     end,
   })
   local function pairing()
-    rex.action({
+    action({
       name = "worktrees_pair",
       title = "Pair Agent with Pane…",
       category = "Worktrees",
@@ -375,7 +394,7 @@ function M.setup(opts)
     end
     return
   end
-  rex.action({
+  action({
     name = "worktrees",
     title = "Browse Worktrees",
     category = "Worktrees",
@@ -385,7 +404,7 @@ function M.setup(opts)
       return M.open(opts, ctx)
     end,
   })
-  rex.action({
+  action({
     name = "worktrees_jump",
     title = "Quick Switch Worktree…",
     category = "Worktrees",
@@ -396,7 +415,7 @@ function M.setup(opts)
       return jump(opts, ctx, args or {})
     end,
   })
-  rex.action({
+  action({
     name = "worktrees_assign",
     title = "Assign Pane to Worktree…",
     category = "Worktrees",
@@ -410,7 +429,7 @@ function M.setup(opts)
     pairing()
   end
   local switch = navigation(opts)
-  rex.action({
+  action({
     name = "worktrees_next",
     title = "Next Waiting Agent",
     category = "Worktrees",
@@ -421,7 +440,7 @@ function M.setup(opts)
     end,
   })
   if completions(opts) then
-    rex.action({
+    action({
       name = "worktrees_done",
       title = "Next Completed Task",
       category = "Worktrees",
@@ -435,7 +454,7 @@ function M.setup(opts)
       rex.bind(opts.done_key, "worktrees_done")
     end
   end
-  rex.action({
+  action({
     name = "worktrees_return",
     title = "Return to Previous Task",
     category = "Worktrees",
