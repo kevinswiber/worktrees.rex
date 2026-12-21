@@ -68,7 +68,7 @@ may span checkouts, and a checkout may span sessions.
 
 **Next Waiting Agent** answers a different question, “Who needs me?”
 **Return** takes the invoking connection back to the starting pane of that
-chain. Those shortcuts and the [tree experiment](../README.md#original-tree-experiment)
+chain. Those shortcuts and the [tree experiment](usage.md#the-browser)
 stay optional. The tree can prioritize attention. Ordinary resume preserves focus.
 Reconsider a persistent tree only if seeing several projects at once materially
 changes which task people choose.
