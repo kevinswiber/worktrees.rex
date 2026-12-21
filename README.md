@@ -38,7 +38,7 @@ For just this command, use the following local spec with [Clutch](https://github
 
 The tree is still available for comparison. Fold a repo down to one row or expand it into checkouts, tabs and split panes. Waiting agents show up even when their checkout is folded.
 
-**Browse Worktrees** opens one floating browser per tab. Run it again to bring the same pane to the front and give it keyboard focus, even if you minimized it. Your search and selection stay in place. Close it with `q` to start a fresh browser next time.
+**Browse Worktrees** opens one floating browser per tab. It fills the tab. Set `sidebar = true` for a strip on the left instead. Run it again to bring the same pane to the front and give it keyboard focus, even if you minimized it. Your search and selection stay in place. Close it with `q` to start a fresh browser next time.
 
 The browser uses your terminal’s foreground, background and ANSI palette. The highlighted row swaps the foreground and background. With `NO_COLOR` set in the viewer’s environment, `▎>` marks the selection in plain text. The offline tree preview uses sample colors matched to your browser’s light or dark appearance.
 
@@ -215,7 +215,7 @@ Add this local spec to the list you pass to `require("clutch").setup` and reload
   dir = "~/src/worktrees.rex",
   opts = {
     repos = { "~/src/clutch.rex", "~/src/session-names.rex", "~/src/workspaces.rex", "~/src/native.rex" },
-    sidebar = true,             -- leave out for a centered browser
+    -- sidebar = true,         -- a strip on the left instead of the whole tab
     key = "ctrl+cmd+g",
     jump_key = "ctrl+cmd+k",
     next_key = "ctrl+cmd+n",
