@@ -323,6 +323,21 @@ not mention reporting. The quick two-file edit went unreported. When the
 command asked for pairing, Codex passed the code on once and kept working.
 It cleared the report when told the work was over.
 
+A short edit in another checkout should report too. On 2026-12-22 we asked
+for one appended line in each of two other checkouts, without mentioning
+reporting. With a description that led with the purpose, Claude Code 2.1.356
+(Sonnet 5.5) reported in none of four runs. With one that leads with the
+trigger, it reported in four of four and cleared each report. In two tasks
+that only read those checkouts, it didn't report. These runs left out user
+settings and user skills.
+
+Codex 0.179.0 (GPT-6.3-Astra) reported in none of four runs with the first
+description. By default it lists skills to the model by name and path, with no
+description, so the wording never reaches it. With
+`--disable omit_skill_descriptions`, it reported in none of three runs with
+the first description and tried to in two of four with the new one. It didn't
+try in two read-only tasks. Small samples, so these are counts and not rates.
+
 ## 14. Identify the pane from evidence Rex can check · Trial
 
 A report is only useful on the right pane. A
