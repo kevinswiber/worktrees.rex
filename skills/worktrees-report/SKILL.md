@@ -1,6 +1,6 @@
 ---
 name: worktrees-report
-description: Tell the Worktrees browser in Rex which Git checkouts this conversation works in. Use when you start editing, building or testing in a worktree or repository other than the directory you were started in, when that set of checkouts changes, and when that work ends. Skip it for subagents and when the worktrees-report command is missing.
+description: Run this before your first edit, build or test in a Git repository or worktree other than the directory you were started in, even for a one-line change. It tells the Worktrees browser in Rex where you are working. Run it again when that set of checkouts changes and when that work ends. Reading and searching don't count. Skip it for subagents and when the worktrees-report command is missing.
 ---
 
 # Report your worktrees
